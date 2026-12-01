@@ -17,6 +17,10 @@ lands at `~/.config/quickshell/shell.qml`.
 - `gtk/` — `Quickshell-Dark` GTK 3/4 theme mirroring the quickshell palette
   (installed via symlink at `~/.local/share/themes/`, plus the libadwaita
   override symlinked at `~/.config/gtk-4.0/gtk.css`)
+- `sddm/` — greeter config: SilentSDDM preset (`toast.conf`), deploy script and
+  avatar source at `~/.local/share/sddm-toast/`. The files that live under
+  `/etc` and `/usr/share` are root-owned and are copied by `setup.sh`, never
+  stowed — see the SDDM section below.
 - `backgrounds/` — **not in this repo any more.** The wallpaper library is
   local-only at `~/.config/backgrounds/` (untracked and gitignored: it is
   several GB and GitHub rejects the push). `wallpaper.conf`, the quickshell
@@ -477,6 +481,29 @@ lands at `~/.config/quickshell/shell.qml`.
   `awww img -o <monitor> --resize <fit_mode>`, and is the single apply path
   used by both the autostart in `hyprland.lua` and the panel's Save.
   `awww-daemon` must be running first — the script polls `awww query` for it.
+
+## SDDM (greeter)
+
+- The greeter is **SilentSDDM** (`sddm-silent-theme`, AUR) with a custom preset,
+  `sddm/.local/share/sddm-toast/toast.conf`, stowed at
+  `~/.local/share/sddm-toast/`. It reuses the `hyprconf/Theme.qml` palette and
+  Agave Nerd Font: `[LockScreen]` mirrors `hyprlock.conf` (Mac "hello."
+  wallpaper, clock top-right, pt_BR date), `[LoginScreen]` uses the katana
+  wallpaper with the login area on the left.
+- Stow only delivers `~/.local/share/sddm-toast/`. `/etc/sddm.conf.d/10-toast.conf`,
+  `/usr/share/sddm/themes/silent/**` (including `metadata.desktop`'s
+  `ConfigFile=`), the greeter cursor copy and
+  `/usr/share/sddm/faces/<user>.face.icon` are root/pacman territory —
+  `sudo ~/.local/share/sddm-toast/setup.sh` writes them, and `--undo` reverts.
+  Never symlink the repo into `/usr/share`.
+- The avatar cannot live at `~/.face.icon`: the greeter runs as user `sddm`
+  and `$HOME` is `0700`, so it is unreadable there. `setup.sh` installs
+  `toast.face.icon` into the `FacesDir` instead.
+- Greeter wallpapers are copied from `~/.config/backgrounds/` by the script
+  (names at the top of `setup.sh`); they are not committed.
+- A `sddm-silent-theme` upgrade restores `metadata.desktop`'s
+  `ConfigFile=configs/default.conf`; re-run the setup script after upgrading
+  the package.
 
 ## Conventions
 

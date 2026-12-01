@@ -231,16 +231,12 @@ hl.window_rule({
   size      = { 10, 10 },
 })
 
-hl.window_rule({
-  name       = "wow-fullscreen",
-  match      = { title = "World of Warcraft" },
-  fullscreen = true,
-  -- the bar, the lock screen and quickshell layers are layer-shell surfaces
-  -- the compositor still has to process while the game is up. Skipping blur
-  -- and the drop shadow for the game window keeps that work off the frame path.
-  no_blur    = true,
-  no_shadow  = true,
-})
+-- No windowrule for World of Warcraft: the game runs inside gamescope
+-- (`gamescope -f` in ~/.local/bin/battlenet), so what Hyprland sees is the
+-- gamescope toplevel on a virtual 16:9 output and there is nothing left to
+-- force. The old "wow-fullscreen" rule (fullscreen = true) was what stretched
+-- the client's square 1080x1080 backbuffer across the whole monitor; with
+-- gamescope it is redundant, and fullscreen toplevels skip blur/shadow anyway.
 
 -- Proton Authenticator is a Tauri/WebKitGTK app whose tauri-plugin-window-state
 -- restores the saved "maximized": true from ~/.config/me.proton.authenticator/
@@ -276,6 +272,12 @@ for _, app in ipairs(sideApps) do
     size  = { 800, 1000 },
   })
 end
+
+hl.window_rule({
+  name             = "victory",
+  match            = { class = "^victory\\.exe$" },
+  fullscreen_state = "2 1",
+})
 
 ---------------------
 ---- KEYBINDINGS ----

@@ -3,7 +3,7 @@ vim.opt.rtp:prepend("/home/toast/opencode-nvim")
 require("opencode-nvim").setup({
   server = { command = "opencode", autostart = true },
   agent = "build", -- agente padrão
-  model = { providerID = "opencode-go", id = "deepseek-v1-flash" },
+  model = { providerID = "opencode-go", id = "deepseek-v4.1-flash" },
   approval = false,
   -- approval = {
   --   review = "popup",        -- "popup" | "notify"
@@ -133,6 +133,7 @@ When finished, tell me what changed (files, one line each), how it was verified 
   },
   ui = {
     panel = {
+      activity = "summary",
       width = 0.45,
       height = 0.50,
       max_width = 110,

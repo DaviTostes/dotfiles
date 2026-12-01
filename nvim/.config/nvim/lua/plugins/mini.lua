@@ -18,6 +18,13 @@ require "mini.icons".setup({
   },
 })
 
+-- Some Neovim v0.13 dev builds report `has('nvim-0.13') == 1` before the
+-- `vim.uri` table exists (they still only expose `vim.uri_to_*`). mini.pick
+-- indexes `vim.uri.to_buf`, so provide the table it expects.
+if vim.fn.has('nvim-0.13') == 1 and vim.uri == nil then
+  vim.uri = { to_buf = vim.uri_to_bufnr, to_fname = vim.uri_to_fname }
+end
+
 require "mini.pick".setup({
   mappings = {
     move_down = '<C-j>',
