@@ -239,12 +239,11 @@ lands at `~/.config/quickshell/shell.qml`.
   TextEdit/TextInput expose `positionToRectangle`, which the caret needs). PBs
   persist through the `TypeStore` singleton (`typing-pbs.json` in `stateDir`);
   `qs ipc call typetest toggle|enable|disable` flips the typing view.
-- `bar/Assistant.qml` (singleton) + `bar/AssistantPill.qml` +
-  `bar/AssistantHud.qml` + `bar/assistant-daemon.py` implement the fast voice
-  assistant backed by Gemini 4 Live (`models/gemini-4-live` over `v1beta`
-  WebSocket `BidiGenerateContent`). Triggered via `SUPER+A`
-  (`qs ipc call assistant toggle`) or the pill next to `Clock`, zero background
-  processes run while closed. `assistant-daemon.py` streams 16kHz PipeWire mic
+- `bar/Assistant.qml` (singleton) + `bar/AssistantHud.qml` +
+  `bar/assistant-daemon.py` implement the fast voice assistant backed by Gemini
+  4 Live (`models/gemini-4-live` over `v1beta` WebSocket `BidiGenerateContent`).
+  Triggered via `SUPER+A` (`qs ipc call assistant toggle`) or the launcher's
+  `>` command palette (no bar pill); zero background processes run while closed. `assistant-daemon.py` streams 16kHz PipeWire mic
   audio (`pw-record`, multi-source auto-lock) and plays 24kHz PCM (`pw-cat -p`)
   with <30ms barge-in flush, live input/output transcriptions, Google Search
   grounding source chips, and direct PC tools (`run_shell`, `open_url`,

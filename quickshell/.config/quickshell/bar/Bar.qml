@@ -76,14 +76,6 @@ Scope {
       onToggleRequested: root.toggleNotifPanel()
     }
 
-    AssistantPill {
-      id: assistantPill
-      anchors.left: clockPill.right
-      anchors.leftMargin: 4
-      anchors.verticalCenter: parent.verticalCenter
-      color: "transparent"
-    }
-
     Row {
       anchors.right: parent.right
       // leave the rightmost sideBarW px for the Arch Control Center trigger, plus a gap

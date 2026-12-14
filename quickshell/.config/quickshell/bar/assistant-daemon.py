@@ -590,20 +590,27 @@ class GeminiAssistantDaemon:
         })
 
     async def _levels_loop(self) -> None:
+        smooth_mic = 0.0
+        smooth_ai = 0.0
         while self.running:
-            self._phase += 0.28
-            mic_l = self.mic.mic_level
-            ai_l = self.player.ai_level if self.player.playing else 0.0
-            active_l = ai_l if self.state == "speaking" else mic_l
+            self._phase += 0.22
+            raw_mic = self.mic.mic_level
+            raw_ai = self.player.ai_level if self.player.playing else 0.0
+            # Fast attack, smooth release for fluid 30fps motion
+            smooth_mic = raw_mic if raw_mic > smooth_mic else smooth_mic * 0.76 + raw_mic * 0.24
+            smooth_ai = raw_ai if raw_ai > smooth_ai else smooth_ai * 0.78 + raw_ai * 0.22
+            active_l = smooth_ai if self.state == "speaking" else smooth_mic
             if self.state == "thinking":
-                active_l = 0.25 + 0.12 * math.sin(self._phase)
+                active_l = 0.26 + 0.12 * math.sin(self._phase)
+            elif self.state == "connecting":
+                active_l = 0.18 + 0.08 * math.sin(self._phase * 1.2)
             emit({
                 "type": "levels",
-                "mic": round(mic_l, 3),
-                "ai": round(ai_l, 3),
+                "mic": round(smooth_mic, 3),
+                "ai": round(smooth_ai, 3),
                 "bars": make_bars(active_l, self._phase, 9),
             })
-            await asyncio.sleep(0.05)
+            await asyncio.sleep(0.033)
 
     async def _stdin_loop(self) -> None:
         loop = asyncio.get_running_loop()

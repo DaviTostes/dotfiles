@@ -89,8 +89,8 @@ Item {
 
   function openSession() {
     stopFallback.stop();
+    root.minimized = true;
     root.open = true;
-    root.minimized = false;
     root.needKey = false;
     root.errorMsg = "";
     root.micMuted = false;
@@ -136,7 +136,6 @@ Item {
     if (!root.open && !daemonProc.running) return;
     root.sessionGen++;
     root.open = false;
-    root.minimized = false;
     root.state = "idle";
     root.turnDone = false;
     root.playbackActive = false;
@@ -158,7 +157,6 @@ Item {
 
   function toggle() {
     if (!root.open) root.openSession();
-    else if (root.minimized) root.restore();
     else root.closeSession();
   }
 
@@ -321,10 +319,14 @@ Item {
         root.needKey = true;
         root.errorMsg = "";
         root.state = "idle";
+        root.minimized = false;
       } else {
         root.errorMsg = m;
         root.state = "error";
-        if (code === "auth") root.needKey = true;
+        if (code === "auth") {
+          root.needKey = true;
+          root.minimized = false;
+        }
       }
     }
   }
