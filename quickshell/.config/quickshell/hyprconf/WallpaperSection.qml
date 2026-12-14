@@ -18,6 +18,7 @@ ColumnLayout {
     readonly property bool dirty: rowDirty || lockDirty
     property bool silent: false
     property var panel: null
+    property bool pendingApply: false
     readonly property bool busy: applyProc.running
 
     spacing: 10
@@ -41,6 +42,8 @@ ColumnLayout {
 
     function reload() {
         root.silent = true;
+        fileView.reload();
+        lockFileView.reload();
         const cfg = Conf.parse(fileView.text());
         root.transition = Conf.get(cfg, "", "transition", "simple");
         root.monitors = [];
@@ -76,6 +79,7 @@ ColumnLayout {
         if (root.panel === null || HyprSettings.galleryHost !== root.panel)
             return;
         const i = HyprSettings.galleryRow;
+        if (i < -2) return; // -3 is the SDDM greeter target (GreeterSection)
         if (i === -2) {
             HyprSettings.galleryPicked = root.lockPath;
             return;
@@ -101,15 +105,25 @@ ColumnLayout {
             HyprSettings.galleryPicked = p;
             return;
         }
-        if (i < 0) {
+        if (i === -1) {
             for (let j = 0; j < rows.count; j++) rows.setProperty(j, "path", p);
             setLockPath(p);
             HyprSettings.galleryPicked = p;
             return;
         }
-        if (i >= rows.count) return;
+        if (i < 0 || i >= rows.count) return;
         rows.setProperty(i, "path", p);
         HyprSettings.galleryPicked = p;
+    }
+
+    function runApply() {
+        root.pendingApply = false;
+        applyProc.command = [HyprSettings.confDir + "/scripts/wallpaper-apply"];
+        if (applyProc.running) {
+            root.pendingApply = true;
+            return;
+        }
+        applyProc.running = true;
     }
 
     // Writes whichever of wallpaper.conf / hyprlock.conf is dirty and
@@ -128,17 +142,11 @@ ColumnLayout {
                 cfg.items.push(Conf.item(Conf.KV, "", "fit_mode", r.fit));
                 cfg.items.push(Conf.item(Conf.SECTION_END, "}"));
             }
+            const wantApply = applyAfterSave === undefined || applyAfterSave;
+            root.pendingApply = wantApply;
             fileView.setText(Conf.serialize(cfg));
             root.rowDirty = false;
-
-            if (applyAfterSave === undefined || applyAfterSave) {
-                applyProc.command = ["sh", "-c",
-                    "sleep 0.2; exec \"$HOME/.config/hypr/scripts/wallpaper-apply\""];
-                applyProc.running = true;
-                parts.push("wallpaper.conf (applying)");
-            } else {
-                parts.push("wallpaper.conf");
-            }
+            parts.push(wantApply ? "wallpaper.conf (applying)" : "wallpaper.conf");
         }
 
         if (root.lockDirty) {
@@ -171,6 +179,9 @@ ColumnLayout {
         path: HyprSettings.confDir + "/wallpaper.conf"
         blockAllReads: true
         preload: true
+        watchChanges: true
+        onFileChanged: reload()
+        onSaved: if (root.pendingApply) root.runApply()
     }
 
     FileView {
@@ -178,9 +189,14 @@ ColumnLayout {
         path: HyprSettings.confDir + "/hyprlock.conf"
         blockAllReads: true
         preload: true
+        watchChanges: true
+        onFileChanged: reload()
     }
 
-    Process { id: applyProc }
+    Process {
+        id: applyProc
+        onExited: if (root.pendingApply) root.runApply()
+    }
 
     component WallpaperRow: Item {
         id: wrow
@@ -196,6 +212,7 @@ ColumnLayout {
         implicitHeight: col.implicitHeight
         height: entered && !dying ? col.implicitHeight : 0
         opacity: entered && !dying ? 1 : 0
+        enabled: !dying
         clip: true
         Behavior on height { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
         Behavior on opacity { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
@@ -205,7 +222,15 @@ ColumnLayout {
         Timer {
             running: wrow.dying
             interval: 220
-            onTriggered: rows.remove(wrow.index)
+            onTriggered: {
+                const idx = wrow.index;
+                if (root.panel !== null && HyprSettings.galleryHost === root.panel
+                        && HyprSettings.galleryRow >= 0) {
+                    if (HyprSettings.galleryRow === idx) HyprSettings.galleryOpen = false;
+                    else if (HyprSettings.galleryRow > idx) HyprSettings.galleryRow -= 1;
+                }
+                rows.remove(idx);
+            }
         }
 
         Column {
@@ -219,13 +244,19 @@ ColumnLayout {
                 spacing: 6
 
                 MonCombo {
+                    id: monCombo
                     model: {
                         const names = root.monitors.slice();
                         if (wrow.monitor && names.indexOf(wrow.monitor) < 0)
                             names.unshift(wrow.monitor);
                         return names.length ? names : [wrow.monitor || "eDP-1"];
                     }
-                    Component.onCompleted: currentIndex = find(wrow.monitor)
+                    function syncIndex() {
+                        const idx = find(wrow.monitor);
+                        if (idx >= 0) currentIndex = idx;
+                    }
+                    Component.onCompleted: syncIndex()
+                    onModelChanged: syncIndex()
                     onActivated: rows.setProperty(wrow.index, "monitor", currentText)
                 }
 
@@ -251,14 +282,15 @@ ColumnLayout {
             }
 
             PathRow {
+                width: parent.width
                 path: wrow.path
                 onPicked: p => rows.setProperty(wrow.index, "path", p)
             }
 
             PreviewBox {
-                width: parent.width - 4
+                width: parent.width
                 path: wrow.path
-                animate: root.panel === null || (root.panel.visible && root.panel.tab === 0)
+                animate: root.panel === null || (root.panel.visible && root.panel.isHyprlandTab)
             }
         }
     }
@@ -311,17 +343,19 @@ ColumnLayout {
         }
 
         PathRow {
+            width: parent.width
             path: root.lockPath
             onPicked: p => root.setLockPath(p)
         }
 
         PreviewBox {
-            width: parent.width - 4
+            width: parent.width
             path: root.lockPath
-            animate: root.panel === null || (root.panel.visible && root.panel.tab === 0)
+            animate: root.panel === null || (root.panel.visible && root.panel.isHyprlandTab)
         }
 
-        Row {
+        RowLayout {
+            width: parent.width - 4
             spacing: 10
 
             TextButton {
@@ -337,15 +371,14 @@ ColumnLayout {
             }
 
             Text {
-                height: 26
-                verticalAlignment: Text.AlignVCenter
+                Layout.fillWidth: true
+                Layout.alignment: Qt.AlignVCenter
                 text: root.monitors.length ? "detected: " + root.monitors.join(", ")
                                            : "hyprland monitors unavailable, pick manually"
                 color: Theme.muted
                 font.family: Theme.font
                 font.pixelSize: 11
                 elide: Text.ElideRight
-                width: 300
             }
         }
     }

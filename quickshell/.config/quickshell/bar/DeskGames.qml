@@ -188,6 +188,8 @@ Item {
 
   function revealCell(i) {
     if (root.mineState !== "playing") return;
+    const pre = root.cells[i];
+    if (!pre || pre.revealed || pre.flagged) return;
     if (root.mineFirst) root.placeMines(i);
 
     const arr = root.cells.slice();
@@ -362,9 +364,9 @@ Item {
       if (s[i].x === nx && s[i].y === ny) { root.snakeOver = true; return; }
 
     s.unshift({ x: nx, y: ny });
-    if (ate) { root.snakeScore += 1; root.placeSnakeFood(); }
-    else s.pop();
+    if (!ate) s.pop();
     root.snake = s;
+    if (ate) { root.snakeScore += 1; root.placeSnakeFood(); }
   }
 
   Timer {

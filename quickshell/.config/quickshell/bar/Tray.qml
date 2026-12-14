@@ -58,6 +58,8 @@ Pill {
           sourceSize.height: 16
           fillMode: Image.PreserveAspectFit
           mipmap: true
+          scale: mouse.pressed ? 0.88 : (mouse.containsMouse ? 1.14 : 1.0)
+          Behavior on scale { NumberAnimation { duration: 130; easing.type: Easing.OutCubic } }
         }
 
         MouseArea {
@@ -97,7 +99,7 @@ Pill {
 
         Tip {
           target: icon
-          shown: mouse.containsMouse
+          shown: mouse.containsMouse && !trayMenu.open
           text: icon.modelData.tooltipTitle || icon.modelData.title
           subtitle: {
             const d = icon.modelData.tooltipDescription;

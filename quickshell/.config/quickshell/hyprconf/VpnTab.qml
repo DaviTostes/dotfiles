@@ -27,7 +27,15 @@ ColumnLayout {
     property string pendingTarget: ""
     property bool busy: false
     property var countries: []      // [{ name, code }]
+    property bool countriesLoaded: false
+    property bool countriesFailed: false
     property string countryFilter: ""
+    readonly property var visibleCountries: {
+        const q = root.countryFilter.trim().toLowerCase();
+        if (q === "") return root.countries;
+        return root.countries.filter(c => c.name.toLowerCase().indexOf(q) >= 0
+            || c.code.toLowerCase().indexOf(q) >= 0);
+    }
     property string selectedCountry: ""
     property string serverEntry: ""
     property bool useP2p: false
@@ -94,13 +102,8 @@ ColumnLayout {
         }
         out.sort((a, b) => a.name.localeCompare(b.name));
         root.countries = out;
-    }
-
-    function filteredCountries() {
-        const q = root.countryFilter.trim().toLowerCase();
-        if (q === "") return root.countries;
-        return root.countries.filter(c => c.name.toLowerCase().indexOf(q) >= 0
-            || c.code.toLowerCase().indexOf(q) >= 0);
+        root.countriesLoaded = true;
+        root.countriesFailed = false;
     }
 
     function stateDotColor() {
@@ -138,7 +141,13 @@ ColumnLayout {
         if (!root.busy) root.statusKind = "info";
         statusProc.running = true;
         accountProc.running = true;
-        countriesProc.running = true;
+        if (!countriesProc.running) {
+            countriesProc.exited = false;
+            countriesProc.errDone = false;
+            countriesProc.exitCode = 0;
+            countriesProc.errText = "";
+            countriesProc.running = true;
+        }
     }
 
     function refreshStatus() {
@@ -154,10 +163,16 @@ ColumnLayout {
     }
 
     function run(argv, what, target) {
-        if (root.busy) return;
+        if (root.busy || actionProc.running) return;
         root.busy = true;
         root.pendingTarget = target || what;
         root.setStatus("info", what + "…");
+        actionProc.exited = false;
+        actionProc.outDone = false;
+        actionProc.errDone = false;
+        actionProc.exitCode = 0;
+        actionProc.outText = "";
+        actionProc.errText = "";
         actionProc.command = argv;
         actionProc.running = true;
     }
@@ -220,9 +235,8 @@ ColumnLayout {
         stderr: StdioCollector { waitForEnd: true }
         onExited: {
             // while a connect/disconnect is in flight, keep polling until
-            // NetworkManager settles (the CLI can report the old state for
-            // a couple of seconds right after the action exits)
-            if (root.busy) verifyTimer.restart();
+            // NetworkManager settles, up to the verifyCount cap
+            if (root.busy && root.verifyCount < 3) verifyTimer.restart();
         }
     }
 
@@ -238,36 +252,53 @@ ColumnLayout {
 
     Process {
         id: countriesProc
+        property bool exited: false
+        property bool errDone: false
+        property int exitCode: 0
+        property string errText: ""
+        function maybeFinish() {
+            if (!exited || !errDone) return;
+            if (exitCode !== 0) {
+                root.countriesLoaded = true;
+                root.countriesFailed = true;
+                const detail = root.errorLine(errText);
+                root.setStatus("error", detail !== "" ? "error: " + detail : "failed to list countries");
+            }
+        }
         command: ["protonvpn", "countries", "list"]
         stdout: StdioCollector {
             waitForEnd: true
             onStreamFinished: root.parseCountries(text)
         }
         stderr: StdioCollector {
-            id: countriesErr
             waitForEnd: true
+            onStreamFinished: { countriesProc.errText = text; countriesProc.errDone = true; countriesProc.maybeFinish(); }
         }
         onExited: code => {
-            if (code !== 0) {
-                const detail = root.errorLine(countriesErr.text);
-                root.setStatus("error", detail !== "" ? "error: " + detail : "failed to list countries");
-            }
+            countriesProc.exitCode = code;
+            countriesProc.exited = true;
+            countriesProc.maybeFinish();
         }
     }
 
     Process {
         id: actionProc
-        stdout: StdioCollector { id: actionOut; waitForEnd: true }
-        stderr: StdioCollector { id: actionErr; waitForEnd: true }
-        onExited: code => {
-            if (code !== 0) {
-                const txt = root.errorLine(actionErr.text) || root.errorLine(actionOut.text);
+        property bool exited: false
+        property bool outDone: false
+        property bool errDone: false
+        property int exitCode: 0
+        property string outText: ""
+        property string errText: ""
+        function maybeFinish() {
+            if (!exited || !outDone || !errDone) return;
+            if (exitCode !== 0) {
+                const txt = root.errorLine(errText) || root.errorLine(outText);
                 root.busy = false;
                 root.pendingTarget = "";
-                root.setStatus("error", txt !== "" ? "error: " + txt : "failed (code " + code + ")");
+                root.setStatus("error", txt !== "" ? "error: " + txt : "failed (code " + exitCode + ")");
                 root.refreshStatus();
             } else {
-                const txt = root.stripAnsi(actionOut.text).trim().split("\n")[0];
+                const txt = root.stripAnsi(outText).trim().split("\n")[0];
                 const wasDisconnect = root.pendingTarget === "disconnecting";
                 root.busy = false;
                 root.pendingTarget = "";
@@ -277,6 +308,19 @@ ColumnLayout {
                 root.refreshStatus();
                 verifyTimer.restart();
             }
+        }
+        stdout: StdioCollector {
+            waitForEnd: true
+            onStreamFinished: { actionProc.outText = text; actionProc.outDone = true; actionProc.maybeFinish(); }
+        }
+        stderr: StdioCollector {
+            waitForEnd: true
+            onStreamFinished: { actionProc.errText = text; actionProc.errDone = true; actionProc.maybeFinish(); }
+        }
+        onExited: code => {
+            actionProc.exitCode = code;
+            actionProc.exited = true;
+            actionProc.maybeFinish();
         }
     }
 
@@ -290,8 +334,6 @@ ColumnLayout {
             if (verifyCount >= 3) verifyTimer.stop();
         }
     }
-
-    Timer { id: refreshTimer; interval: 1500; onTriggered: root.refreshStatus() }
 
     // ----- status -----
     SectionCard {
@@ -451,7 +493,7 @@ ColumnLayout {
     // ----- countries -----
     SectionCard {
         Layout.fillWidth: true
-        title: "Country (" + root.filteredCountries().length + "/" + root.countries.length + ")"
+        title: "Country (" + root.visibleCountries.length + "/" + root.countries.length + ")"
 
         TextEntry {
             width: parent.width
@@ -463,19 +505,21 @@ ColumnLayout {
         Text {
             visible: root.countries.length === 0
             width: parent.width
-            text: "loading countries…"
-            color: Theme.muted
+            text: root.countriesFailed ? "failed to load countries"
+                  : root.countriesLoaded ? "no countries available"
+                  : "loading countries…"
+            color: root.countriesFailed ? Theme.err : Theme.muted
             font.family: Theme.font
             font.pixelSize: 12
         }
 
         ListView {
             id: countryList
-            visible: root.filteredCountries().length > 0
+            visible: root.visibleCountries.length > 0
             width: parent.width
-            height: Math.min(root.filteredCountries().length, 5) * 32
+            height: Math.min(root.visibleCountries.length, 5) * 32
             clip: true
-            model: root.filteredCountries()
+            model: root.visibleCountries
             boundsBehavior: Flickable.StopAtBounds
 
             delegate: Rectangle {
@@ -558,14 +602,15 @@ ColumnLayout {
 
     Item { Layout.fillHeight: true }
 
-    Row {
+    RowLayout {
         Layout.fillWidth: true
         spacing: 12
 
         StatusLine {
+            Layout.fillWidth: true
             text: root.status
             busy: root.busy || actionProc.running
-            labelWidth: 360
+            labelWidth: Math.max(80, width - 20)
         }
     }
 }

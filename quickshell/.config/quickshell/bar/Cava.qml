@@ -65,7 +65,9 @@ Item {
   Timer { id: watchdog; interval: 1500; onTriggered: root.live = false }
 
   function applyFrame(line) {
-    const parts = line.split(";");
+    // cava raw ASCII frames terminate each bar with ";", leaving a trailing ""
+    const trimmed = line.endsWith(";") ? line.slice(0, -1) : line;
+    const parts = trimmed.split(";");
     const n = root.bars;
     const out = [];
     for (let i = 0; i < n; i++) {

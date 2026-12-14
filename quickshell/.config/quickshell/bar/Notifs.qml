@@ -32,19 +32,66 @@ Item {
   readonly property var hiddenIds: ({})
   property int hiddenTick: 0
 
-  // Last opencode event id that produced a "turn finished" desktop
-  // notification. Each monitor has its own opencode panel and they all see
-  // the same SSE events, so this shared marker keeps the notification from
-  // firing once per bar.
-  property string lastOpencodeDoneEvent: ""
-  // Same idea for "opencode asked something" (a select-question form or a
-  // permission request): one notification per question, not one per monitor.
-  property string lastOpencodeAskKey: ""
-  // True while the standalone full opencode chat is open. The bar's docked
-  // panel reads it to disable its application-scoped Escape shortcut, so only
-  // one Escape shortcut is ever enabled (two would be ambiguous and neither
-  // would fire).
-  property bool opencodeFullOpen: false
+  // centralized per-notification remaining toast lifetime (ms) and
+  // cross-monitor hover refcount, so hovering a toast on one monitor pauses
+  // expiry on all monitors and burst Repeater rebuilds never reset timers
+  readonly property var toastRemaining: ({})
+  readonly property var toastHoverCount: ({})
+  property real lastTickMs: 0
+
+  function toastDuration(n) {
+    const critical = n.urgency === NotificationUrgency.Critical;
+    const low = n.urgency === NotificationUrgency.Low;
+    // baseline per urgency (8s normal / 4s low / 12s critical), honoring
+    // longer app hints up to 20s
+    const base = critical ? 12000 : (low ? 4000 : 8000);
+    return n.expireTimeout > 0
+        ? Math.max(base, Math.min(20000, n.expireTimeout))
+        : base;
+  }
+
+  function setToastHovered(nid, hovered) {
+    const cur = root.toastHoverCount[nid] || 0;
+    const next = Math.max(0, cur + (hovered ? 1 : -1));
+    if (next > 0) root.toastHoverCount[nid] = next;
+    else delete root.toastHoverCount[nid];
+  }
+
+  Timer {
+    id: expiryTicker
+    interval: 250
+    repeat: true
+    running: root.pending > 0
+    onRunningChanged: if (running) root.lastTickMs = Date.now()
+    onTriggered: {
+      const now = Date.now();
+      const dt = Math.max(0, Math.min(1000, now - (root.lastTickMs || now)));
+      root.lastTickMs = now;
+      const liveIds = {};
+      let changed = false;
+      for (const n of server.trackedNotifications.values) {
+        liveIds[n.id] = true;
+        if (root.hiddenIds[n.id]) continue;
+        if ((root.toastHoverCount[n.id] || 0) > 0) continue;
+        const cur = root.toastRemaining[n.id] !== undefined
+            ? root.toastRemaining[n.id] : root.toastDuration(n);
+        const rem = cur - dt;
+        if (rem <= 0) {
+          root.hiddenIds[n.id] = true;
+          delete root.toastRemaining[n.id];
+          changed = true;
+        } else {
+          root.toastRemaining[n.id] = rem;
+        }
+      }
+      // prune entries for notifications closed externally by their app
+      for (const id in root.hiddenIds) if (!liveIds[id]) delete root.hiddenIds[id];
+      for (const id in root.toastRemaining) if (!liveIds[id]) delete root.toastRemaining[id];
+      for (const id in root.toastHoverCount) if (!liveIds[id]) delete root.toastHoverCount[id];
+      if (changed) root.hiddenTick++;
+    }
+  }
+
   readonly property var toastList: {
     root.hiddenTick;
     return server.trackedNotifications.values.filter(n => !root.hiddenIds[n.id]);
@@ -92,6 +139,7 @@ Item {
         history.setProperty(i, "body", n.body);
         history.setProperty(i, "critical",
             n.urgency === NotificationUrgency.Critical);
+        if (i > 0) history.move(i, 0, 1);
         return;
       }
     }
@@ -112,17 +160,29 @@ Item {
   // ---------- toast visibility ----------
   function showToast(n) {
     delete root.hiddenIds[n.id];
+    root.toastRemaining[n.id] = root.toastDuration(n);
+    root.lastTickMs = Date.now();
     root.hiddenTick++;
   }
 
   function hideToast(n) {
     root.hiddenIds[n.id] = true;
+    delete root.toastRemaining[n.id];
+    delete root.toastHoverCount[n.id];
     root.hiddenTick++;
   }
 
   function hideAllToasts() {
-    for (const n of server.trackedNotifications.values)
-      root.hideToast(n);
+    let changed = false;
+    for (const n of server.trackedNotifications.values) {
+      if (!root.hiddenIds[n.id]) {
+        root.hiddenIds[n.id] = true;
+        delete root.toastRemaining[n.id];
+        delete root.toastHoverCount[n.id];
+        changed = true;
+      }
+    }
+    if (changed) root.hiddenTick++;
   }
 
   // Keep at most maxToasts on screen by hiding the oldest excess ones. Order
@@ -157,16 +217,34 @@ Item {
   // dismiss()/expire() afterwards would touch a destroyed object
   function close(nid) {
     delete root.hiddenIds[nid];
+    delete root.toastRemaining[nid];
+    delete root.toastHoverCount[nid];
     const n = root.find(nid);
     if (n) n.tracked = false;
   }
 
+  // remove a single entry from both the history list and live server tracking
+  function removeHistory(nid) {
+    for (let i = 0; i < history.count; i++) {
+      if (history.get(i).nid === nid) {
+        history.remove(i);
+        break;
+      }
+    }
+    root.close(nid);
+    root.hiddenTick++;
+  }
+
   function clearAll() {
-    for (const n of server.trackedNotifications.values) {
+    const snap = server.trackedNotifications.values.slice();
+    for (const n of snap) {
       delete root.hiddenIds[n.id];
+      delete root.toastRemaining[n.id];
+      delete root.toastHoverCount[n.id];
       n.tracked = false;
     }
     history.clear();
+    root.hiddenTick++;
   }
 
   // ---------- click-to-open ----------
@@ -220,16 +298,17 @@ Item {
     id: activeProc
     command: ["hyprctl", "-j", "activewindow"]
     property string want: ""
-    stdout: StdioCollector { id: activeOut }
-
-    onExited: {
-      let w = null;
-      try { w = JSON.parse(activeOut.text); } catch (e) { w = null; }
-      const cls = ((w && w.class) || "").toLowerCase();
-      const title = ((w && w.title) || "").toLowerCase();
-      if (cls.indexOf(activeProc.want) === -1
-          && title.indexOf(activeProc.want) === -1)
-        root.focusApp(activeProc.want);
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        let w = null;
+        try { w = JSON.parse(text); } catch (e) { w = null; }
+        const cls = ((w && w.class) || "").toLowerCase();
+        const title = ((w && w.title) || "").toLowerCase();
+        if (cls.indexOf(activeProc.want) === -1
+            && title.indexOf(activeProc.want) === -1)
+          root.focusApp(activeProc.want);
+      }
     }
   }
 
@@ -246,25 +325,26 @@ Item {
     id: clientsProc
     command: ["hyprctl", "-j", "clients"]
     property string want: ""
-    stdout: StdioCollector { id: clientsOut }
-
-    onExited: {
-      let clients = [];
-      try { clients = JSON.parse(clientsOut.text); } catch (e) { clients = []; }
-      let classHit = null, titleHit = null;
-      for (const c of clients) {
-        const cls = (c.class || "").toLowerCase();
-        if (!classHit && cls.indexOf(clientsProc.want) !== -1) classHit = c;
-        const title = (c.title || "").toLowerCase();
-        if (!titleHit && title.indexOf(clientsProc.want) !== -1) titleHit = c;
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        let clients = [];
+        try { clients = JSON.parse(text); } catch (e) { clients = []; }
+        let classHit = null, titleHit = null;
+        for (const c of clients) {
+          const cls = (c.class || "").toLowerCase();
+          if (!classHit && cls.indexOf(clientsProc.want) !== -1) classHit = c;
+          const title = (c.title || "").toLowerCase();
+          if (!titleHit && title.indexOf(clientsProc.want) !== -1) titleHit = c;
+        }
+        const target = classHit || titleHit;
+        if (!target) return;
+        // this Hyprland is configured in Lua: hyprctl dispatch evaluates its
+        // argument as Lua, so the legacy "focuswindow address:..." syntax does
+        // not exist — the Lua dispatcher form is focus({ window = ... })
+        Hyprland.dispatch(
+            'hl.dsp.focus({ window = hl.get_window("address:' + target.address + '") })');
       }
-      const target = classHit || titleHit;
-      if (!target) return;
-      // this Hyprland is configured in Lua: hyprctl dispatch evaluates its
-      // argument as Lua, so the legacy "focuswindow address:..." syntax does
-      // not exist — the Lua dispatcher form is focus({ window = ... })
-      Hyprland.dispatch(
-          'hl.dsp.focus({ window = hl.get_window("address:' + target.address + '") })');
     }
   }
 }

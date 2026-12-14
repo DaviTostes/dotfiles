@@ -1,6 +1,5 @@
 import QtQuick
 import Quickshell
-import Quickshell.Io
 import "Conf.js" as Conf
 
 Rectangle {
@@ -49,10 +48,8 @@ Rectangle {
         enabled: root.path !== ""
         cursorShape: Qt.PointingHandCursor
         onClicked: {
-            openProc.command = ["xdg-open", Conf.expandPath(root.path, Quickshell.env("HOME"))];
-            openProc.running = true;
+            const url = Conf.fileUrl(root.path, Quickshell.env("HOME"));
+            if (url !== "") Quickshell.execDetached(["xdg-open", url]);
         }
     }
-
-    Process { id: openProc }
 }

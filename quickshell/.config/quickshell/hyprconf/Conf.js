@@ -99,6 +99,11 @@ function set(cfg, section, key, val) {
             return;
         }
     }
+    // Key not found: insert before the closing brace if the section exists.
+    if (section !== "" && insertAt >= 0) {
+        items.splice(insertAt, 0, item(KV, "", key, val));
+        return;
+    }
     // Section not present: create it at the end of the file.
     if (section !== "") {
         items.push(item(SECTION_START, section));
@@ -142,6 +147,10 @@ function sectionBlocks(cfg, name) {
     return out;
 }
 
+function sanitizeVal(v) {
+    return String(v).replace(/[\r\n]+/g, " ");
+}
+
 function serialize(cfg) {
     let out = "";
     let depth = 0;
@@ -150,12 +159,12 @@ function serialize(cfg) {
     for (const it of cfg.items) {
         switch (it.kind) {
         case VAR:
-            out += it.key + " = " + it.val + "\n";
+            out += it.key + " = " + sanitizeVal(it.val) + "\n";
             prevBlank = false;
             break;
         case KV:
             for (let d = 0; d < depth; d++) out += "    ";
-            out += it.key + " = " + it.val + "\n";
+            out += it.key + " = " + sanitizeVal(it.val) + "\n";
             prevBlank = false;
             break;
         case SECTION_START:
@@ -166,7 +175,7 @@ function serialize(cfg) {
             break;
         case SECTION_END:
             out += "}\n";
-            depth--;
+            depth = Math.max(0, depth - 1);
             prevBlank = false;
             break;
         case BLANK:
@@ -228,5 +237,5 @@ function urlToPath(u) {
 function fileUrl(p, home) {
     const fp = expandPath(p, home);
     if (fp === "") return "";
-    return encodeURI("file://" + fp).replace(/#/g, "%23");
+    return encodeURI("file://" + fp).replace(/#/g, "%23").replace(/\?/g, "%3F");
 }

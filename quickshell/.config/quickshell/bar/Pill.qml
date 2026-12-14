@@ -6,9 +6,9 @@ Rectangle {
   radius: 6
   color: Theme.pill
 
-  // while this pill's own dropdown/panel is open, draw the same inset
-  // surface + border the opencode pill uses (its inner rectangle), so every
-  // pill gets that little "open" outline. Set `pillOpen` on the derived pill.
+  // while this pill's own dropdown/panel is open, draw an inset surface +
+  // border so every pill gets a clear "open" outline. Set `pillOpen` on the
+  // derived pill.
   property bool pillOpen: false
 
   Rectangle {

@@ -1,32 +1,26 @@
+singleton Assistant 1.0 Assistant.qml
 singleton Cava 1.0 Cava.qml
 singleton Github 1.0 Github.qml
 singleton Notifs 1.0 Notifs.qml
-singleton OpencodeShared 1.0 OpencodeShared.qml
 singleton TypeStore 1.0 TypeStore.qml
-Auror 1.0 Auror.qml
+AssistantHud 1.0 AssistantHud.qml
+AssistantPill 1.0 AssistantPill.qml
 Bar 1.0 Bar.qml
 Battery 1.0 Battery.qml
-Calc 1.0 Calc.qml
 Catcher 1.0 Catcher.qml
 ClipHistory 1.0 ClipHistory.qml
 Clock 1.0 Clock.qml
 DeskGames 1.0 DeskGames.qml
 EdgeCorner 1.0 EdgeCorner.qml
 GithubPill 1.0 GithubPill.qml
-IntelOcr 1.0 IntelOcr.qml
-IntelTranslate 1.0 IntelTranslate.qml
-IntelFan 1.0 IntelFan.qml
 Launcher 1.0 Launcher.qml
-Notifications 1.0 Notifications.qml
-Opencode 1.0 Opencode.qml
+Osd 1.0 Osd.qml
 Pill 1.0 Pill.qml
 Player 1.0 Player.qml
-SelText 1.0 SelText.qml
-Sound 1.0 Sound.qml
+StatusIndicators 1.0 StatusIndicators.qml
 Tip 1.0 Tip.qml
 Toasts 1.0 Toasts.qml
 Tray 1.0 Tray.qml
 TrayMenu 1.0 TrayMenu.qml
 TypeTest 1.0 TypeTest.qml
-VoiceStage 1.0 VoiceStage.qml
 Workspaces 1.0 Workspaces.qml

@@ -58,12 +58,14 @@ Item {
                     if (seg.on) {
                         root.targetSeg = seg;
                         root.pillReady = true;
+                    } else if (root.targetSeg === seg) {
+                        root.targetSeg = null;
                     }
                 }
                 Component.onCompleted: {
                     if (seg.on) {
                         root.targetSeg = seg;
-                        root.pillReady = true;
+                        Qt.callLater(() => { root.pillReady = true; });
                     }
                 }
 

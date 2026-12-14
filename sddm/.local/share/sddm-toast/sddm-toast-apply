@@ -1,0 +1,83 @@
+#!/bin/sh
+# sddm-toast-apply — copia os wallpapers do greeter para o tema SilentSDDM.
+#
+# Uso: sddm-toast-apply /home/<user>/.config/sddm-toast/wallpapers.conf
+#
+# É o único caminho de apply: roda como root no ExecStartPre do sddm.service
+# (drop-in /etc/systemd/system/sddm.service.d/10-toast-wallpapers.conf) e pelo
+# setup.sh. O tema mora em /usr/share/sddm, que o painel (usuário comum) não
+# consegue escrever — por isso o painel só edita o .conf e o apply é daqui.
+set -u
+
+CONF="${1:-}"
+if [ -z "$CONF" ]; then
+    echo "uso: sddm-toast-apply <wallpapers.conf>" >&2
+    exit 2
+fi
+if [ ! -f "$CONF" ]; then
+    echo "sddm-toast-apply: $CONF não encontrado" >&2
+    exit 1
+fi
+
+# o home é o avô do .conf: <home>/.config/sddm-toast/wallpapers.conf
+HOME_DIR=$(dirname "$(dirname "$(dirname "$CONF")")")
+
+THEME_DIR=${SDDM_THEME_DIR:-/usr/share/sddm/themes/silent}
+BG_DIR="$THEME_DIR/backgrounds"
+
+# key value  ->  valor da chave no .conf (última ocorrência vence)
+get() {
+    awk -v k="$1" '
+        $0 ~ "^[[:space:]]*"k"[[:space:]]*=" {
+            sub(/[[:space:]]*#.*/, "")
+            sub(/^[^=]*=[[:space:]]*/, "")
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "")
+            gsub(/^"|"$/, "")
+            print
+        }' "$CONF" | tail -n 1
+}
+
+expand() {
+    case "$1" in
+        "~/"*) printf '%s' "$HOME_DIR/${1#\~/}" ;;
+        "~")   printf '%s' "$HOME_DIR" ;;
+        *)     printf '%s' "$1" ;;
+    esac
+}
+
+failed=0
+
+# get_any <chave>...  -> primeiro valor não vazio (compat: formato antigo
+# tinha login/lock separados; agora é só "wallpaper")
+get_any() {
+    for k in "$@"; do
+        v=$(get "$k")
+        [ -n "$v" ] && { printf '%s' "$v"; return; }
+    done
+}
+
+# install_path <origem> <nome-no-tema>
+install_path() {
+    src=$(expand "$1")
+    if [ -z "$src" ]; then
+        echo "sddm-toast-apply: wallpaper vazio em $CONF" >&2
+        failed=1
+        return 0
+    fi
+    if [ ! -f "$src" ]; then
+        echo "sddm-toast-apply: wallpaper não existe: $src" >&2
+        failed=1
+        return 0
+    fi
+    install -d -m755 "$BG_DIR"
+    install -m644 "$src" "$BG_DIR/$2" || { failed=1; return 0; }
+    echo "sddm-toast-apply: wallpaper -> $BG_DIR/$2"
+}
+
+# um arquivo só: o toast.conf usa o mesmo em [LockScreen] e [LoginScreen]
+install_path "$(get_any wallpaper login)" toast-greeter.jpg
+
+# restos do formato antigo (dois wallpapers)
+rm -f "$BG_DIR/toast-login.jpg" "$BG_DIR/toast-lock.jpg"
+
+exit "$failed"

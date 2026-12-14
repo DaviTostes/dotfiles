@@ -128,6 +128,82 @@ When finished, tell me what changed (files, one line each), how it was verified 
 
 ## Task Description
 ]==],
+      },
+      {
+        word = "@review",
+        menu = "review something I ask for, read-only, no task",
+        info = "Investigate and report a review of the given code, diff or change — never writes, never creates tasks",
+        text = [==[
+Investigate the repository and review the thing at the end of this prompt: a file, a module, a diff, a branch, a PR or a described change. This is a review run, not a task and not an implementation.
+
+## 1. Ground rules
+
+- Strictly read-only. Do not edit, create, delete or move any file, and do not run anything that mutates the repo or its state. No `git commit`, `git checkout`, `git stash`, formatters or codegen.
+- Do not create `tasks/` or any planning document, do not touch `.gitignore`, and do not turn the request into work items, issues or a checklist.
+- Do not implement the fix. Report what is wrong, where, and what the fix should be — I decide and implement.
+- Running read-only checks is fine when the repo has them (tests, type check, linter, build) if they help confirm a suspicion, but say what you ran and never treat a green check as proof of correctness.
+
+## 2. Scope
+
+- Determine exactly what is under review before judging it. For a diff or branch, get the real changed set (`git diff`, `git log`, the PR files) instead of guessing. For a file or module, read it fully, not just the search hits.
+- Read the surrounding code and call sites so you judge the change in context, not in isolation.
+- If the request is ambiguous about what to review (whole repo? one file? which revision?), ask once, briefly, before going deep. Otherwise pick the obvious scope and state what you assumed.
+
+## 3. Review
+
+Judge the code as it is, on its actual behavior. Cover, in this order of importance:
+
+- Correctness: logic errors, wrong edge cases, off-by-one, null/empty/missing handling, wrong error propagation, race conditions.
+- Integration: broken call sites, mismatched contracts, changed behavior hidden from callers, migration or compatibility gaps.
+- Consistency: does it match the naming, structure, style and patterns of the surrounding code and the repo's conventions (check `AGENTS.md` and the README)?
+- Safety: data loss, destructive operations, secrets, injection, unchecked input, permission or ownership assumptions.
+- Clarity and maintenance: dead code, duplicated logic, unnecessary abstraction, misleading names, missing or wrong comments.
+- Tests and verification: is the change actually covered, or does it only look covered? Say which behaviors have no test.
+
+Rules for what you report:
+
+- Every finding needs a real `path:line` and a short quote or identifier from the code. Never invent files, functions or behavior, and never cite a line you did not read.
+- Separate facts confirmed by the code from suspicions. If something can't be verified, label it as a question, not a defect.
+- Rank by severity: blocker (wrong or unsafe), should-fix (real defect, limited blast radius), nit (style, naming, polish). Do not pad the report with nits to look thorough.
+- For each finding give: what happens, why it matters, and the concrete fix (as guidance, not applied). If it is a trade-off rather than a defect, say so and give the alternative.
+- Call out what is good when a decision is non-obvious; it is part of the review. Do not write filler praise.
+- If you find nothing wrong in a category, say that plainly rather than inventing a finding.
+
+## 4. Report
+
+Keep it tight and skimmable. Structure:
+
+- Verdict in 1-3 sentences: is this mergeable/usable, and what is the main thing standing in the way.
+- Findings grouped by severity, each with `path:line`, the problem, and the suggested fix.
+- Open questions or assumptions, only the ones that change the verdict.
+- What you did not review, if the scope left gaps.
+
+No planning document, no stage list, no checkboxes and no implementation. Finish with the review itself.
+]==],
+      },
+      {
+        word = "@review-fast",
+        menu = "quick review: top findings only, no task, no writing",
+        info = "Skim the change and report only the findings that actually matter",
+        text = [==[
+Review the thing at the end of this prompt (file, diff, branch or described change) and report a short, read-only review. This is not a task and not an implementation.
+
+## 1. Rules
+
+- Strictly read-only: do not edit, create, delete or move any file, do not create `tasks/` or any document, and do not touch `.gitignore`.
+- Do not implement fixes and do not turn this into a plan, checklist or list of work items.
+- Read the actual code first: the full file and the real diff/changed set, not search hits or filenames.
+- Keep it to one pass. No long investigation, no running the whole test suite unless a single read-only check settles a question.
+
+## 2. Report
+
+- Verdict in one or two sentences: is it correct and safe to use, and what is the main risk.
+- Then a short list of findings, most important first, each with a real `path:line`, what is wrong, and the fix in one line.
+- Only include blockers and should-fix items; drop style nits unless one actively hides a defect.
+- End with a one-line note on anything you could not verify.
+
+No document, no stages, no checkboxes, no code changes — just the review and the report.
+]==],
       }
     }
   },

@@ -1,19 +1,23 @@
 #!/usr/bin/env bash
-# Deploy do preset "toast" do SilentSDDM (tema em /usr/share, root-only).
+# Deploy do preset "toast" do SilentSDDM.
 #
 # Roda como:  sudo ~/.local/share/sddm-toast/setup.sh
 # Reverter:   sudo ~/.local/share/sddm-toast/setup.sh --undo
 #
-# Os wallpapers NÃO ficam no repo (gitignored em backgrounds/): o script copia
-# de ~/.config/backgrounds na hora do deploy. Trocar aqui se mudar de paper.
+# Os wallpapers do greeter NÃO ficam aqui: eles vêm de
+# ~/.config/sddm-toast/wallpapers.conf (editado pelo painel Hypr Config) e são
+# copiados para o tema pelo sddm-toast-apply — tanto aqui quanto no
+# ExecStartPre do sddm.service, para o painel salvar sem pedir senha.
 set -euo pipefail
 
 THEME_DIR=/usr/share/sddm/themes/silent
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CURSOR=Sunity-cursors-white
-
-KATANA_NAME=a_sword_with_a_black_background.jpg   # tela de login
-HELLO_NAME=a_black_computer_monitor_with_a_white_screen.jpg  # tela de trava
+HELPER=/usr/local/bin/sddm-toast-apply
+XSETUP=/usr/local/bin/sddm-toast-xsetup
+UNIT_DIR=/etc/systemd/system/sddm.service.d
+UNIT=$UNIT_DIR/10-toast-wallpapers.conf
+SDDM_CONF=/etc/sddm.conf.d/10-toast.conf
 
 if [[ $EUID -ne 0 ]]; then
     echo "erro: rode com sudo (sudo $0)" >&2
@@ -23,13 +27,15 @@ fi
 # home de quem chamou o sudo (com sudo, $HOME vira /root)
 LEAD_HOME="${SUDO_USER:+$(getent passwd "$SUDO_USER" | cut -d: -f6)}"
 LEAD_HOME="${LEAD_HOME:-$HOME}"
-BG_DIR="$LEAD_HOME/.config/backgrounds"
+GREETER_CONF="$LEAD_HOME/.config/sddm-toast/wallpapers.conf"
 
 if [[ "${1:-}" == "--undo" ]]; then
     echo ">> desabilitando o SDDM (você volta a logar no TTY)"
     systemctl disable sddm.service || true
-    rm -f /etc/sddm.conf.d/10-toast.conf
+    rm -f "$SDDM_CONF" "$UNIT" "$HELPER" "$XSETUP"
     rm -f /usr/share/sddm/faces/*.face.icon
+    rmdir "$UNIT_DIR" 2>/dev/null || true
+    systemctl daemon-reload || true
     if [[ -f $THEME_DIR/metadata.desktop ]]; then
         sed -i 's|^ConfigFile=configs/toast.conf|ConfigFile=configs/default.conf|' \
             "$THEME_DIR/metadata.desktop"
@@ -49,16 +55,7 @@ done
 
 [[ -d $THEME_DIR ]] || { echo "erro: $THEME_DIR não existe" >&2; exit 1; }
 
-for f in "$BG_DIR/$KATANA_NAME" "$BG_DIR/$HELLO_NAME"; do
-    [[ -f $f ]] || { echo "erro: wallpaper não encontrado: $f" >&2; exit 1; }
-done
-
 # ---------- tema ----------
-echo ">> copiando wallpapers de $BG_DIR"
-install -d -m755 "$THEME_DIR/backgrounds"
-install -m644 "$BG_DIR/$HELLO_NAME"  "$THEME_DIR/backgrounds/toast-hello.jpg"
-install -m644 "$BG_DIR/$KATANA_NAME" "$THEME_DIR/backgrounds/toast-katana.jpg"
-
 echo ">> instalando config do tema"
 install -m644 "$SRC/toast.conf" "$THEME_DIR/configs/toast.conf"
 
@@ -69,10 +66,33 @@ else
     printf '\nConfigFile=configs/toast.conf\n' >> "$THEME_DIR/metadata.desktop"
 fi
 
+# ---------- apply dos wallpapers ----------
+echo ">> instalando $HELPER"
+install -m755 "$SRC/sddm-toast-apply" "$HELPER"
+
+echo ">> instalando $XSETUP (layout do greeter)"
+install -m755 "$SRC/sddm-toast-xsetup" "$XSETUP"
+
+echo ">> drop-in do sddm.service (ExecStartPre = $HELPER)"
+install -d -m755 "$UNIT_DIR"
+cat > "$UNIT" <<EOF
+# gerado por ~/.local/share/sddm-toast/setup.sh — não edite à mão
+[Service]
+ExecStartPre=-$HELPER "$GREETER_CONF"
+EOF
+systemctl daemon-reload
+
+if [[ -f $GREETER_CONF ]]; then
+    echo ">> aplicando wallpapers de $GREETER_CONF"
+    "$HELPER" "$GREETER_CONF" || echo "   aviso: alguma wallpaper falhou (o tema mantém a anterior)"
+else
+    echo ">> aviso: $GREETER_CONF não existe; tema fica com os wallpapers atuais" >&2
+fi
+
 # ---------- config do sddm ----------
-echo ">> /etc/sddm.conf.d/10-toast.conf"
+echo ">> $SDDM_CONF"
 install -d -m755 /etc/sddm.conf.d
-install -m644 "$SRC/10-toast.conf" /etc/sddm.conf.d/10-toast.conf
+install -m644 "$SRC/10-toast.conf" "$SDDM_CONF"
 
 # ---------- cursor (o greeter roda como usuário sddm, não enxerga ~/.local) ----------
 if [[ -d $LEAD_HOME/.local/share/icons/$CURSOR && ! -d /usr/share/icons/$CURSOR ]]; then

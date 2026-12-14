@@ -121,6 +121,13 @@ ColumnLayout {
         if (root.selected >= out.length) root.selected = 0;
     }
 
+    readonly property int connectedCount: {
+        let n = 0;
+        for (let i = 0; i < root.devices.length; i++)
+            if (root.devices[i].connected) n++;
+        return n;
+    }
+
     // called when the dropdown opens (HyprConfig reloads every tab)
     function reload() {
         root.status = "";
@@ -142,7 +149,7 @@ ColumnLayout {
         if (d.pairing) return "pareando…";
         if (d.state === BluetoothDeviceState.Connecting) return "conectando…";
         if (d.state === BluetoothDeviceState.Disconnecting) return "desconectando…";
-        if (d.connected) return d.batteryAvailable ? Math.round(d.battery) + "%" : "conectado";
+        if (d.connected) return d.batteryAvailable ? Math.round(d.battery * 100) + "%" : "conectado";
         if (d.bonded || d.paired) return "pareado";
         return "parear";
     }
@@ -177,7 +184,19 @@ ColumnLayout {
         }
     }
 
+    function runPairStep(argv) {
+        pairProc.exited = false;
+        pairProc.outDone = false;
+        pairProc.errDone = false;
+        pairProc.exitCode = 0;
+        pairProc.outText = "";
+        pairProc.errText = "";
+        pairProc.command = argv;
+        pairProc.running = true;
+    }
+
     function pair(d) {
+        if (root.pairStep !== root.pairIdle || pairProc.running) return;
         const mac = d ? d.address : "";
         if (!root.validAddress(mac)) {
             root.status = "endereço bluetooth inesperado: " + mac;
@@ -191,8 +210,7 @@ ColumnLayout {
         // key bluetoothd deletes on the first disconnect
         root.pairStep = root.pairPairable;
         root.status = "pareando " + root.label(d) + "…";
-        pairProc.command = ["bluetoothctl", "pairable", "on"];
-        pairProc.running = true;
+        root.runPairStep(["bluetoothctl", "pairable", "on"]);
     }
 
     function finishPair(code, detail) {
@@ -215,12 +233,18 @@ ColumnLayout {
     Process {
         id: pairProc
 
-        stdout: StdioCollector { id: pairOut; waitForEnd: true }
-        stderr: StdioCollector { id: pairErr; waitForEnd: true }
+        property bool exited: false
+        property bool outDone: false
+        property bool errDone: false
+        property int exitCode: 0
+        property string outText: ""
+        property string errText: ""
 
-        onExited: code => {
-            const out = root.plain(pairOut.text);
-            const err = root.plain(pairErr.text);
+        function maybeAdvance() {
+            if (!exited || !outDone || !errDone) return;
+            const code = exitCode;
+            const out = root.plain(outText);
+            const err = root.plain(errText);
             const already = /AlreadyExists/i.test(err) || /AlreadyExists/i.test(out);
             const detail = root.errorLine(err) || root.errorLine(out);
 
@@ -230,42 +254,36 @@ ColumnLayout {
                 if (code !== 0) return root.finishPair(code, detail);
                 root.pairStep = root.pairPair;
                 root.status = "pareando " + root.pairTarget + "…";
-                pairProc.command = ["bluetoothctl", "--timeout", "30",
-                                    "pair", root.pairTarget];
-                pairProc.running = true;
+                root.runPairStep(["bluetoothctl", "--timeout", "30",
+                                  "pair", root.pairTarget]);
             } else if (root.pairStep === root.pairReset) {
                 // the remove's exit status is irrelevant; start the sequence over
                 root.pairStep = root.pairPairable;
                 root.status = "pareando " + root.pairTarget + "…";
-                pairProc.command = ["bluetoothctl", "pairable", "on"];
-                pairProc.running = true;
+                root.runPairStep(["bluetoothctl", "pairable", "on"]);
             } else if (root.pairStep === root.pairPair && already && !root.pairRetried) {
                 // stale "paired" without a bond: drop the entry and retry once
                 root.pairRetried = true;
                 root.pairStep = root.pairReset;
                 root.status = "limpando pareamento antigo…";
-                pairProc.command = ["bluetoothctl", "remove", root.pairTarget];
-                pairProc.running = true;
+                root.runPairStep(["bluetoothctl", "remove", root.pairTarget]);
             } else if (root.pairStep === root.pairPair) {
                 if (code !== 0 && !already) return root.finishPair(code, detail);
                 root.pairStep = root.pairTrust;
                 root.status = "confiando " + root.pairTarget + "…";
-                pairProc.command = ["bluetoothctl", "trust", root.pairTarget];
-                pairProc.running = true;
+                root.runPairStep(["bluetoothctl", "trust", root.pairTarget]);
             } else if (root.pairStep === root.pairTrust) {
                 // trust is best-effort: a failure here shouldn't stop connect
                 root.pairStep = root.pairConnect;
                 root.status = "conectando " + root.pairTarget + "…";
-                pairProc.command = ["bluetoothctl", "--timeout", "30",
-                                    "connect", root.pairTarget];
-                pairProc.running = true;
+                root.runPairStep(["bluetoothctl", "--timeout", "30",
+                                  "connect", root.pairTarget]);
             } else if (root.pairStep === root.pairConnect) {
                 if (code !== 0) return root.finishPair(code, detail);
                 root.pairConnected = true;
                 root.pairStep = root.pairVerify;
                 root.status = "verificando bond…";
-                pairProc.command = ["bluetoothctl", "info", root.pairTarget];
-                pairProc.running = true;
+                root.runPairStep(["bluetoothctl", "info", root.pairTarget]);
             } else if (root.pairStep === root.pairVerify) {
                 // "Pairing successful" without "Bonded: yes" is the
                 // throwaway-key trap — report it instead of lying
@@ -274,6 +292,20 @@ ColumnLayout {
             } else {
                 root.finishPair(code, detail);
             }
+        }
+
+        stdout: StdioCollector {
+            waitForEnd: true
+            onStreamFinished: { pairProc.outText = text; pairProc.outDone = true; pairProc.maybeAdvance(); }
+        }
+        stderr: StdioCollector {
+            waitForEnd: true
+            onStreamFinished: { pairProc.errText = text; pairProc.errDone = true; pairProc.maybeAdvance(); }
+        }
+        onExited: code => {
+            pairProc.exitCode = code;
+            pairProc.exited = true;
+            pairProc.maybeAdvance();
         }
     }
 
@@ -444,13 +476,15 @@ ColumnLayout {
     // keeps the footer pinned to the bottom like the other tabs
     Item { Layout.fillHeight: true }
 
-    Row {
+    RowLayout {
         Layout.fillWidth: true
         spacing: 12
 
         StatusLine {
+            Layout.fillWidth: true
             text: root.status
-            labelWidth: 360
+            busy: root.pairStep !== root.pairIdle || pairProc.running
+            labelWidth: Math.max(80, width - 20)
         }
     }
 }

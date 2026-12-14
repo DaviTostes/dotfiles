@@ -6,151 +6,185 @@ import Quickshell.Io
 
 // Wi-Fi tab of the Hypr Config dropdown (replaces iwmenu).
 //
-// This talks to **iwd** through `iwctl`, not to Quickshell.Networking: that
-// module only supports NetworkManager (its backend enum is
-// None/NetworkManager) and this machine runs iwd with NetworkManager
-// inactive, so Networking.devices would be empty.
+// This talks to **NetworkManager** through `nmcli`, matching what the rest of
+// the machine uses (NM + wpa_supplicant is the sole network manager; iwd and
+// systemd-networkd are disabled). `Quickshell.Networking` would also work now
+// that NM is the backend, but the CLI keeps this tab symmetric with VpnTab and
+// gives us the SSID/security/signal table in one call.
 //
-// The iwctl tables are fixed-width and ANSI-coloured — the signal "stars"
-// are dimmed for the unfilled slots — so the parse below strips colour for
-// the text fields and reads the raw stars for the level.
+// `nmcli -t` separates fields with `:` and escapes literal `:`/`\` inside a
+// field (SSIDs can contain both), so every line goes through splitT().
+// Errors land on stderr prefixed with "Error: " and a non-zero exit code.
 ColumnLayout {
     id: root
 
-    property string station: ""     // wlan0, discovered from `station list`
-    property string state: ""       // connected / disconnected / connecting
-    property string current: ""     // SSID currently connected
-    property var known: []          // SSIDs iwd already has credentials for
-    property var networks: []       // [{ ssid, security, level, known }]
+    property string station: ""     // wlan0, the first wifi device from `device status`
+    property string state: ""       // connected / disconnected / unavailable / …
+    property string current: ""     // SSID actually in use (IN-USE row)
+    property string connection: ""  // NM profile name behind the active link
+    property var known: []          // NM wifi profile names (= SSIDs by default)
+    property var networks: []       // [{ ssid, security, secure, level, known }]
     property string pending: ""     // SSID waiting for a passphrase
     property string status: ""
     property int selected: -1
 
     spacing: 10
 
-    readonly property bool connected: root.current !== ""
-
-    function stripAnsi(s) { return (s || "").replace(/\x1b\[[0-9;]*m/g, "") }
+    readonly property bool connected: root.state.indexOf("connected") === 0
 
     // ----- parsing -----
 
-    // `station list` → the first station-mode device
-    function pickStation(raw) {
-        const lines = root.stripAnsi(raw).split("\n");
-        let found = "";
-        for (let i = 0; i < lines.length; i++) {
-            const m = lines[i].match(/^\s*([A-Za-z0-9._-]+)\s+(connected|disconnected|connecting|scanning)\b/i);
-            if (m) found = m[1];
-        }
-        root.station = found;
-        if (found === "") root.status = "nenhuma interface wi-fi encontrada";
-    }
-
-    // `station <dev> show` → state + connected network
-    function parseShow(section) {
-        let st = "", cur = "";
-        const lines = root.stripAnsi(section).split("\n");
-        for (let i = 0; i < lines.length; i++) {
-            let m = lines[i].match(/\bState\s+(connected|disconnected|connecting|disconnecting)\b/i);
-            if (m) st = m[1].toLowerCase();
-            m = lines[i].match(/\bConnected network\s+(.+?)\s*$/i);
-            if (m) cur = m[1];
-        }
-        root.state = st;
-        root.current = st === "connected" ? cur : "";
-    }
-
-    // `station <dev> get-networks` → the table rows
-    function parseNetworks(section) {
+    // `-t` output: `:` separates fields, `\:` / `\\` are literal characters
+    function splitT(line) {
         const out = [];
+        let cur = "";
+        for (let i = 0; i < line.length; i++) {
+            const c = line[i];
+            if (c === "\\" && i + 1 < line.length) {
+                const n = line[i + 1];
+                if (n === ":" || n === "\\") { cur += n; i++; }
+                else cur += c;
+            } else if (c === ":") {
+                out.push(cur);
+                cur = "";
+            } else {
+                cur += c;
+            }
+        }
+        out.push(cur);
+        return out;
+    }
+
+    function stateText(s) {
+        if (s === "") return "desconhecido";
+        if (s.indexOf("connected") === 0) return "conectado";
+        if (s.indexOf("connecting") === 0) return "conectando";
+        if (s.indexOf("disconnecting") === 0) return "desconectando";
+        if (s === "disconnected") return "desconectado";
+        if (s === "unavailable") return "indisponível";
+        if (s === "unmanaged") return "não gerenciada";
+        return s;
+    }
+
+    // `device status` → the first wifi (not wifi-p2p) device
+    function parseDevice(section) {
+        const lines = section.split("\n");
+        let dev = "", st = "", conn = "";
+        for (let i = 0; i < lines.length; i++) {
+            const f = root.splitT(lines[i]);
+            if (f.length < 4 || f[1] !== "wifi") continue;
+            dev = f[0];
+            st = f[2];
+            conn = f[3];
+            break;
+        }
+        root.station = dev;
+        root.state = st;
+        root.connection = st.indexOf("connected") === 0 ? conn : "";
+        if (dev === "") root.status = "nenhuma interface wi-fi encontrada";
+    }
+
+    // `device wifi list` → one row per AP; collapse duplicates to the best one
+    function parseNetworks(section) {
+        const bySsid = Object.create(null);
+        const order = [];
+        let active = "";
         const lines = section.split("\n");
 
         for (let i = 0; i < lines.length; i++) {
-            const line = lines[i];
-            const plain = root.stripAnsi(line).trim();
-            if (plain === "") continue;
-            if (/^[\u2500\u2501-]+$/.test(plain)) continue;          // table rule
-            if (/^Network name\b/i.test(plain)) continue;            // header
+            if (lines[i] === "") continue;
+            const f = root.splitT(lines[i]);
+            if (f.length < 4) continue;
 
-            const m = plain.match(/^(.+?)\s{2,}(\S+)\s{2,}(\*+)\s*$/);
-            if (!m) continue;
+            const inUse = f[0].trim() === "*";
+            const ssid = f[1];
+            const security = f[2] === "--" ? "" : f[2];
+            const signal = parseInt(f[3], 10);
 
-            const ssid = m[1].trim();
-            const security = m[2];
-            const total = m[3].length;
-            // stars inside an ANSI span are iwctl's *unfilled* slots
-            const dimMatch = line.match(/\x1b\[[0-9;]*m(\*+)\x1b\[0m/);
-            const dim = dimMatch ? dimMatch[1].length : 0;
-            const bright = Math.max(total - dim, 0);
+            if (ssid === "") continue;                       // hidden network
+            if (inUse) active = ssid;
 
+            if (bySsid[ssid] === undefined) {
+                order.push(ssid);
+                bySsid[ssid] = { ssid: ssid, security: security,
+                                 signal: isNaN(signal) ? 0 : signal };
+            } else if (!isNaN(signal) && signal > bySsid[ssid].signal) {
+                bySsid[ssid].signal = signal;
+                bySsid[ssid].security = security;
+            }
+        }
+
+        root.current = root.connected ? (active !== "" ? active : root.connection) : "";
+
+        const out = [];
+        for (let i = 0; i < order.length; i++) {
+            const n = bySsid[order[i]];
             out.push({
-                ssid: ssid,
-                security: security,
-                level: total > 0 ? Math.round(bright * 4 / total) : 0,
+                ssid: n.ssid,
+                security: n.security,
+                secure: n.security !== "",
+                level: Math.max(0, Math.min(4, Math.round(n.signal / 25))),
+                known: root.known.indexOf(n.ssid) !== -1,
             });
         }
 
-        // strongest first, known networks before unknown ones
-        out.sort((a, b) => (b.level - a.level) || a.ssid.localeCompare(b.ssid));
-        for (let i = 0; i < out.length; i++) {
-            out[i].known = root.known.indexOf(out[i].ssid) !== -1;
-        }
+        // strongest first, known networks before unknown ones on equal signal
+        out.sort((a, b) => (b.level - a.level)
+                           || ((b.known ? 1 : 0) - (a.known ? 1 : 0))
+                           || a.ssid.localeCompare(b.ssid));
         root.networks = out;
     }
 
-    // `known-networks list` → SSIDs with stored credentials
+    // `connection show` → wifi profile names (NM names them after the SSID)
     function parseKnown(section) {
         const out = [];
-        const lines = root.stripAnsi(section).split("\n");
+        const lines = section.split("\n");
         for (let i = 0; i < lines.length; i++) {
-            const plain = lines[i].trim();
-            if (plain === "") continue;
-            if (/^[\u2500\u2501-]+$/.test(plain)) continue;
-            if (/^Name\b/i.test(plain)) continue;
-            const m = plain.match(/^(.+?)\s{2,}/);
-            if (m) out.push(m[1].trim());
+            if (lines[i] === "") continue;
+            const f = root.splitT(lines[i]);
+            if (f.length < 2 || f[1] !== "802-11-wireless") continue;
+            out.push(f[0]);
         }
         root.known = out;
     }
 
     function parseProbe(raw) {
-        const parts = raw.split("@@@");
-        root.parseShow(parts[0] || "");
-        root.parseNetworks(parts[1] || "");
+        const parts = raw.split("\n@@__QS_WIFI_SEP__@@\n");
+        root.parseDevice(parts[0] || "");
         root.parseKnown(parts[2] || "");
-        for (let i = 0; i < root.networks.length; i++) {
-            root.networks[i].known = root.known.indexOf(root.networks[i].ssid) !== -1;
-        }
+        root.parseNetworks(parts[1] || "");
     }
 
     // ----- actions -----
 
     function probe() {
-        if (root.station !== "") probeProc.running = true;
+        probeProc.running = true;
     }
 
     function reload() {
         root.status = "";
         root.pending = "";
-        listProc.running = true;
+        probeProc.running = true;
     }
 
     function scan() {
         root.status = "escaneando…";
-        run(["iwctl", "station", root.station, "scan"]);
+        run(["nmcli", "device", "wifi", "rescan"]);
     }
 
     function disconnect() {
+        if (root.station === "") return;
         root.status = "desconectando…";
-        run(["iwctl", "station", root.station, "disconnect"]);
+        run(["nmcli", "device", "disconnect", root.station]);
     }
 
     function pick(n) {
         if (!root.station || !n) return;
-        if (n.ssid === root.current) { root.disconnect(); return; }
-        // known networks connect straight away; anything else asks for the
-        // passphrase (iwctl --passphrase takes it non-interactively)
+        if (root.connected && n.ssid === root.current) { root.disconnect(); return; }
+        // known profiles connect straight away; open networks need no secret;
+        // anything else asks for the passphrase
         if (n.known) { root.connect(n.ssid, ""); return; }
+        if (!n.secure) { root.connect(n.ssid, ""); return; }
         root.pending = n.ssid;
         passEntry.text = "";
         Qt.callLater(() => passEntry.forceActiveFocus());
@@ -158,46 +192,59 @@ ColumnLayout {
 
     function connect(ssid, psk) {
         root.pending = "";
+        passEntry.text = "";
+        if (ssid === "" || actionProc.running) return;
+        const isKnown = root.known.indexOf(ssid) !== -1;
+        if (!isKnown && psk === "" && root.networks.some(n => n.ssid === ssid && n.secure)) {
+            root.status = "informe a senha de «" + ssid + "»";
+            return;
+        }
         root.status = "conectando em " + ssid + "…";
-        run(psk !== ""
-            ? ["iwctl", "--passphrase", psk, "--dont-ask", "station", root.station, "connect", ssid]
-            : ["iwctl", "--dont-ask", "station", root.station, "connect", ssid]);
+        // a stored profile (matched by name, NM's default for SSIDs) is
+        // activated by id; a new SSID is joined with the typed secret. Both
+        // are argv arrays and ssid/psk never reach a shell.
+        if (isKnown)
+            run(["nmcli", "connection", "up", "id", ssid]);
+        else if (psk !== "")
+            run(["nmcli", "device", "wifi", "connect", ssid, "password", psk]);
+        else
+            run(["nmcli", "device", "wifi", "connect", ssid]);
     }
 
     function run(argv) {
+        if (actionProc.running) return;
+        actionProc.exited = false;
+        actionProc.outDone = false;
+        actionProc.errDone = false;
+        actionProc.exitCode = 0;
+        actionProc.outText = "";
+        actionProc.errText = "";
         actionProc.command = argv;
         actionProc.running = true;
     }
 
     function securityText(n) {
-        if (n.security === "open") return "aberta";
-        if (n.security === "psk") return "WPA";
-        return n.security;
+        if (!n.secure) return "aberta";
+        const s = n.security;
+        if (s.indexOf("WPA3") !== -1) return "WPA3";
+        if (s.indexOf("WPA2") !== -1) return "WPA2";
+        if (s.indexOf("WPA") !== -1) return "WPA";
+        if (s.indexOf("WEP") !== -1) return "WEP";
+        if (s.indexOf("802.1X") !== -1) return "802.1X";
+        return s;
     }
 
     // ----- processes -----
 
     Process {
-        id: listProc
-
-        command: ["iwctl", "station", "list"]
-        stdout: StdioCollector {
-            waitForEnd: true
-            onStreamFinished: root.pickStation(text)
-        }
-        onExited: root.probe()
-    }
-
-    Process {
         id: probeProc
 
-        // one shot for the three tables, split on our own separator. the
-        // device name comes from pickStation() and is validated there.
-        command: root.station !== ""
-                 ? ["sh", "-c", "iwctl station " + root.station + " show; echo '@@@'; "
-                      + "iwctl station " + root.station + " get-networks; echo '@@@'; "
-                      + "iwctl known-networks list"]
-                 : []
+        // one constant command, three tables split on our own separator; no
+        // user text is ever interpolated into this shell line
+        command: ["sh", "-c",
+                  "nmcli -t -f DEVICE,TYPE,STATE,CONNECTION device status; printf '\\n@@__QS_WIFI_SEP__@@\\n'; "
+                  + "nmcli -t -f IN-USE,SSID,SECURITY,SIGNAL device wifi list; printf '\\n@@__QS_WIFI_SEP__@@\\n'; "
+                  + "nmcli -t -f NAME,TYPE connection show"]
         stdout: StdioCollector {
             waitForEnd: true
             onStreamFinished: root.parseProbe(text)
@@ -207,25 +254,51 @@ ColumnLayout {
     Process {
         id: actionProc
 
-        // a scan can take a few seconds; the exit handler refreshes after
-        stdout: StdioCollector { id: actionOut; waitForEnd: true }
-        stderr: StdioCollector { id: actionErr; waitForEnd: true }
-        onExited: code => {
-            if (code !== 0) {
-                // iwctl prints errors on *stdout* ("Invalid network name …")
-                const txt = root.stripAnsi(actionErr.text).trim()
-                          || root.stripAnsi(actionOut.text).trim();
-                const first = txt.split("\n")[0];
+        property bool exited: false
+        property bool outDone: false
+        property bool errDone: false
+        property int exitCode: 0
+        property string outText: ""
+        property string errText: ""
+
+        function maybeFinish() {
+            if (!exited || !outDone || !errDone) return;
+            // wipe argv so a passphrase never lingers on the Process object
+            command = [];
+            if (exitCode !== 0) {
+                const txt = errText.trim() || outText.trim();
+                let first = txt.split("\n")[0];
+                if (first.indexOf("Error: ") === 0) first = first.slice(7);
+                // a rescan right after another one is expected to be refused
+                if (first.indexOf("Scanning not allowed") !== -1) first = "aguarde um instante e tente de novo";
                 root.status = first !== "" ? "erro: " + first
-                                           : "falhou (código " + code + ")";
+                                           : "falhou (código " + exitCode + ")";
+            } else {
+                root.status = "";
             }
             refreshTimer.restart();
         }
+
+        // a connect/scan can take a few seconds; settle only after both exit
+        // and stdout/stderr drain so stderr error lines are never missed
+        stdout: StdioCollector {
+            waitForEnd: true
+            onStreamFinished: { actionProc.outText = text; actionProc.outDone = true; actionProc.maybeFinish(); }
+        }
+        stderr: StdioCollector {
+            waitForEnd: true
+            onStreamFinished: { actionProc.errText = text; actionProc.errDone = true; actionProc.maybeFinish(); }
+        }
+        onExited: code => {
+            actionProc.exitCode = code;
+            actionProc.exited = true;
+            actionProc.maybeFinish();
+        }
     }
 
-    Timer { id: refreshTimer; interval: 1200; onTriggered: root.probe() }
+    Timer { id: refreshTimer; interval: 1500; onTriggered: root.probe() }
 
-    // device names come from iwctl, but never trust text in a shell line
+    // interface names come from nmcli, but never trust text in an argv list
     onStationChanged: if (root.station !== "" && !/^[A-Za-z0-9._-]+$/.test(root.station)) {
         root.status = "nome de interface inesperado: " + root.station;
         root.station = "";
@@ -245,14 +318,14 @@ ColumnLayout {
                 elide: Text.ElideRight
                 text: root.station === "" ? "nenhuma interface"
                       : root.connected ? root.station + " — " + root.current
-                      : root.station + " — " + (root.state === "" ? "desconhecido" : root.state)
+                      : root.station + " — " + root.stateText(root.state)
                 color: root.connected ? Theme.live : Theme.text
                 font.family: Theme.font
                 font.pixelSize: 13
             }
 
             TextButton {
-                visible: root.station !== "" && !root.connected
+                visible: root.station !== ""
                 label: "\uf021 escanear"
                 tooltip: ""
                 onClicked: root.scan()
@@ -386,7 +459,7 @@ ColumnLayout {
                 id: passEntry
 
                 password: true
-                width: 220
+                Layout.preferredWidth: 220
                 placeholderText: "senha"
                 onAccepted: root.connect(root.pending, passEntry.text)
             }
@@ -401,20 +474,22 @@ ColumnLayout {
             TextButton {
                 label: "cancelar"
                 tooltip: ""
-                onClicked: root.pending = ""
+                onClicked: { passEntry.text = ""; root.pending = ""; }
             }
         }
     }
 
     Item { Layout.fillHeight: true }
 
-    Row {
+    RowLayout {
         Layout.fillWidth: true
         spacing: 12
 
         StatusLine {
+            Layout.fillWidth: true
             text: root.status
-            labelWidth: 360
+            busy: actionProc.running
+            labelWidth: Math.max(80, width - 20)
         }
     }
 

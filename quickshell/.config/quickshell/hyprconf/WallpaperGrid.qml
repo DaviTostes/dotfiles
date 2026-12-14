@@ -34,10 +34,34 @@ Rectangle {
         scanTimer.restart();
     }
 
+    function startScan() {
+        if (!root.animate) { root.loading = false; return; }
+        const dir = root.dirPath;
+        if (dir === "") {
+            items.clear();
+            root.loading = false;
+            return;
+        }
+        if (listProc.running) {
+            listProc.rescan = true;
+            return;
+        }
+        listProc.rescan = false;
+        listProc.scannedDir = dir;
+        // prefix relative leading-dash paths with "./" so find(1) never parses them as options
+        const safeDir = dir.startsWith("-") ? ("./" + dir) : dir;
+        listProc.command = ["sh", "-c",
+            "find -L \"$1\" -maxdepth 1 -type f \\( -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg'"
+            + " -o -iname '*.webp' -o -iname '*.bmp' -o -iname '*.gif' -o -iname '*.avif' \\)"
+            + " -printf '%T@\\t%p\\n' 2>/dev/null | sort -rn | cut -f2",
+            "sh", safeDir];
+        listProc.running = true;
+    }
+
     Timer {
         id: scanTimer
         interval: 200
-        onTriggered: listProc.running = true
+        onTriggered: root.startScan()
     }
 
     onDirPathChanged: root.load()
@@ -49,17 +73,17 @@ Rectangle {
 
     Process {
         id: listProc
-        command: ["sh", "-c",
-            "find -L \"$1\" -maxdepth 1 -type f \\( -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg'"
-            + " -o -iname '*.webp' -o -iname '*.bmp' -o -iname '*.gif' -o -iname '*.avif' \\)"
-            + " -printf '%T@\\t%p\\n' 2>/dev/null | sort -rn | cut -f2",
-            "sh", root.dirPath]
+        property string scannedDir: ""
+        property bool rescan: false
         stdout: StdioCollector {
             onStreamFinished: {
+                if (listProc.rescan) {
+                    root.startScan();
+                    return;
+                }
                 root.loading = false;
-                // the gallery was closed while find(1) was running: drop the
-                // result instead of re-populating the (cleared) model
-                if (!root.animate) return;
+                // the gallery was closed or switched dirs while find(1) ran: drop stale output
+                if (!root.animate || listProc.scannedDir !== root.dirPath) return;
                 const lines = text.trim().split("\n").filter(l => l !== "");
                 items.clear();
                 for (const l of lines) items.append({ p: Conf.homeRel(l, root.homeDir) });
@@ -85,7 +109,8 @@ Rectangle {
                 text: root.dir
                 placeholderText: "/path/to/wallpapers"
                 onEditingFinished: {
-                    if (text.trim() !== "" && text !== root.dir) root.dir = text.trim();
+                    const next = text.trim();
+                    if (next !== "" && next !== root.dir) HyprSettings.wallpaperDir = next;
                     text = Qt.binding(() => root.dir);
                 }
             }

@@ -13,7 +13,7 @@ const src = readFileSync(new URL("../Conf.js", import.meta.url), "utf8")
 const Conf = new Function(
   src
   + "\nreturn { parse, serialize, get, getRaw, set, getVar, setVar,"
-  + " sectionBlocks, item, KV, SECTION_START, SECTION_END };"
+  + " sectionBlocks, fileUrl, item, KV, SECTION_START, SECTION_END };"
 )();
 
 const samples = [
@@ -124,6 +124,21 @@ test("sectionBlocks", () => {
   const blocks = Conf.sectionBlocks(Conf.parse(samples[1].text), "wallpaper");
   assert.equal(blocks.length, 2);
   assert.equal(blocks[0][0].key, "monitor");
+});
+
+// 6. set() inserts a brand-new key inside an existing section without duplicating the section
+test("set() inserts new key into existing section", () => {
+  const cfg = Conf.parse(samples[2].text);
+  Conf.set(cfg, "general", "after_sleep_cmd", "$dpms_on");
+  const out = Conf.serialize(cfg);
+  const parsed = Conf.parse(out);
+  assert.equal(Conf.sectionBlocks(parsed, "general").length, 1);
+  assert.equal(Conf.getRaw(parsed, "general", "after_sleep_cmd"), "$dpms_on");
+});
+
+// 7. fileUrl escapes both # and ?
+test("fileUrl escapes # and ?", () => {
+  assert.equal(Conf.fileUrl("/tmp/a#1?b.png", "/home/u"), "file:///tmp/a%231%3Fb.png");
 });
 
 process.exit(failures ? 1 : 0);

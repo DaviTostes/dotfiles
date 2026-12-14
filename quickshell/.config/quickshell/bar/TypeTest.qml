@@ -36,7 +36,7 @@ PanelWindow {
   readonly property bool empty: {
     const m = root.monitor;
     const ws = m ? m.activeWorkspace : null;
-    if (!ws) return true;
+    if (!ws) return false;
     const ts = ws.toplevels;
     return !ts || ts.values.length === 0;
   }
@@ -167,6 +167,7 @@ PanelWindow {
   }
 
   function onInputChanged() {
+    if (root.finished) return;
     const t = input.text;
     if (!root.started && t.length > 0) root.startTest();
 
@@ -198,7 +199,6 @@ PanelWindow {
   function finish() {
     if (root.finished) return;
     root.finished = true;
-    tick.stop();
     if (root.elapsed <= 0) root.elapsed = 0.001;
     root.newPb = TypeStore.record(root.key, Math.round(root.wpm()),
                                   Math.round(root.accuracy()), Math.round(root.rawWpm()),
@@ -304,7 +304,6 @@ PanelWindow {
 
   onViewChanged: {
     if (root.typeOn && root.visible) root.newTest();
-    else tick.stop();
     if (root.view >= 0 && root.visible) Qt.callLater(() => input.forceActiveFocus());
   }
 
@@ -573,7 +572,7 @@ PanelWindow {
 
               SequentialAnimation on opacity {
                 loops: Animation.Infinite
-                running: !root.finished
+                running: root.visible && root.typeOn && !root.finished
                 NumberAnimation { to: 0.15; duration: 520; easing.type: Easing.InOutSine }
                 NumberAnimation { to: 1.0; duration: 520; easing.type: Easing.InOutSine }
               }
@@ -616,7 +615,7 @@ PanelWindow {
                 text: "new pb!"
                 SequentialAnimation on scale {
                   loops: Animation.Infinite
-                  running: root.newPb
+                  running: root.visible && root.typeOn && root.finished && root.newPb
                   NumberAnimation { to: 1.12; duration: 520; easing.type: Easing.InOutSine }
                   NumberAnimation { to: 1.0; duration: 520; easing.type: Easing.InOutSine }
                 }

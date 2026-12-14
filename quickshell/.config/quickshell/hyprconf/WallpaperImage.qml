@@ -27,7 +27,7 @@ Item {
     // the shell had ever shown stayed resident. Thumbnails/cards pass an
     // explicit sourceSize and keep it.
     readonly property size effectiveSourceSize: {
-        if (root.sourceSize.width > 0 && root.sourceSize.height > 0)
+        if (root.sourceSize.width > 0 || root.sourceSize.height > 0)
             return root.sourceSize;
         const w = Math.round(root.width);
         const h = Math.round(root.height);
@@ -42,7 +42,7 @@ Item {
 
     // where extracted first frames are cached (ffmpeg output)
     readonly property string frameDir:
-        (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/qs-gifframes"
+        (Quickshell.env("XDG_RUNTIME_DIR") || ("/tmp/qs-" + (Quickshell.env("USER") || "user"))) + "/qs-gifframes"
     property string frameUrl: ""
 
     // Re-extract whenever the file changes. frameUrl MUST be cleared here:
@@ -54,8 +54,13 @@ Item {
         extract.running = false;
         if (!root.isGif || root.srcPath === "") return;
         extract.command = ["sh", "-c",
-            'mkdir -p "$1"; out="$1/$(printf %s "$2" | md5sum | cut -d" " -f1).png"; ' +
-            '[ -s "$out" ] || ffmpeg -y -loglevel error -i "$2" -frames:v 1 "$out" 2>/dev/null; ' +
+            'mkdir -m 0700 -p "$1"; ' +
+            'meta=$(stat -c "%Y:%s" "$2" 2>/dev/null || echo 0); ' +
+            'out="$1/$(printf "%s\\0%s" "$2" "$meta" | md5sum | cut -d" " -f1).png"; ' +
+            'if [ ! -s "$out" ]; then ' +
+            '  tmp="$out.$$.tmp"; ' +
+            '  ffmpeg -y -loglevel error -i "$2" -frames:v 1 -f image2 -vcodec png "$tmp" 2>/dev/null && mv -f "$tmp" "$out" || rm -f "$tmp"; ' +
+            'fi; ' +
             '[ -s "$out" ] && printf "%s\\t%s" "$out" "$2"',
             "sh", root.frameDir, root.srcPath];
         // short hop so a previous run has actually stopped first

@@ -65,6 +65,31 @@ Pill {
 
   readonly property bool playing: player && player.playbackState === MprisPlaybackState.Playing
   readonly property bool hasArt: player && player.trackArtUrl !== ""
+  readonly property bool hasProgress: player && player.lengthSupported && player.length > 0
+  property int posTick: 0
+  readonly property real curPos: {
+    root.posTick;
+    return root.player && root.player.positionSupported ? Math.max(0, root.player.position) : 0;
+  }
+  readonly property real trackLen: root.hasProgress ? root.player.length : 0
+  readonly property real progFrac: trackLen > 0 ? Math.max(0, Math.min(1, curPos / trackLen)) : 0
+
+  function fmtTime(sec) {
+    const t = Math.max(0, Math.floor(sec || 0));
+    const m = Math.floor(t / 60);
+    const s = t % 60;
+    return m + ":" + (s < 10 ? "0" : "") + s;
+  }
+
+  Timer {
+    interval: 1000
+    repeat: true
+    running: root.panelOpen && root.playing && root.hasProgress
+    onTriggered: {
+      if (root.player) root.player.positionChanged();
+      root.posTick++;
+    }
+  }
   // true if ANY source is playing (the wave moves whenever something plays)
   readonly property bool anyPlaying: {
     const ps = players;
@@ -150,11 +175,28 @@ Pill {
     anchors.fill: parent
     hoverEnabled: true
     cursorShape: Qt.PointingHandCursor
-    onEntered: { closeTimer.stop(); root.panelOpen = true; }
-    onExited: closeTimer.restart();
-    onClicked: root.panelOpen = !root.panelOpen
+    onEntered: {
+      closeTimer.stop();
+      if (!root.panelOpen) openTimer.restart();
+    }
+    onExited: {
+      openTimer.stop();
+      closeTimer.restart();
+    }
+    onClicked: {
+      openTimer.stop();
+      root.panelOpen = !root.panelOpen;
+    }
     // scroll cycles through all the media players
     onWheel: wheel => root.requestSwitch(wheel.angleDelta.y > 0 ? 1 : -1)
+  }
+
+  // short dwell before mapping the PopupWindow so sweeping across the bar
+  // never pays a full Wayland surface + GL context build
+  Timer {
+    id: openTimer
+    interval: 240
+    onTriggered: if (ma.containsMouse) root.panelOpen = true
   }
 
   // close right after the pointer leaves both the pill and the panel
@@ -211,10 +253,18 @@ Pill {
     Rectangle {
       anchors.fill: parent
       color: Theme.bg
-      radius: 6
+      radius: 10
       border.color: Theme.border
       border.width: 1
       clip: true
+      opacity: root.panelOpen ? 1 : 0
+      scale: root.panelOpen ? 1.0 : 0.96
+      Behavior on opacity { NumberAnimation { duration: 190; easing.type: Easing.OutCubic } }
+      Behavior on scale { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+      transform: Translate {
+        x: root.panelOpen ? 0 : 8
+        Behavior on x { NumberAnimation { duration: 210; easing.type: Easing.OutCubic } }
+      }
 
       // panel hover tracking: a HoverHandler (not a MouseArea) so hovering the
       // control buttons doesn't clear the hovered state and close the panel
@@ -230,206 +280,315 @@ Pill {
       Item {
         id: panelBody
         anchors.centerIn: parent
-      implicitWidth: 240
-      implicitHeight: col.implicitHeight
-      opacity: root.panelOpen ? 1 : 0
-      Behavior on opacity { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+        implicitWidth: 264
+        implicitHeight: col.implicitHeight
 
-      transform: [
-        // horizontal slide when switching media (scroll)
-        Translate { x: root.slideOfs },
-        // vertical slide on open/close
-        Translate {
-          y: root.panelOpen ? 0 : -8
-          Behavior on y { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
-        }
-      ]
+        transform: Translate { x: root.slideOfs }
 
-      Column {
-        id: col
-        anchors.horizontalCenter: parent.horizontalCenter
-        spacing: 10
-
-        // ----- player selector: one dot per media source (scroll on the pill
-        // or click a dot to switch) -----
-        Item {
-          width: 240
-          height: 8
-          visible: root.players.length > 1
-
-          Row {
-            anchors.centerIn: parent
-            spacing: 7
-
-            Repeater {
-              model: root.players.length
-
-              Rectangle {
-                required property int index
-                width: 6; height: 6; radius: 3
-                color: index === root.playerIndex
-                    ? Theme.accent
-                    : (dotMa.containsMouse ? Theme.text : Theme.muted)
-                Behavior on color { ColorAnimation { duration: 200 } }
-
-                MouseArea {
-                  id: dotMa
-                  anchors.fill: parent
-                  anchors.margins: -4
-                  hoverEnabled: true
-                  cursorShape: Qt.PointingHandCursor
-                  onClicked: { root.manual = true; root.playerIndex = index; }
-                }
-              }
-            }
-          }
-        }
-
-        // ----- art + track info -----
-        Row {
+        Column {
+          id: col
+          anchors.horizontalCenter: parent.horizontalCenter
+          width: 264
           spacing: 10
 
-          Rectangle {
-            width: 56; height: 56; radius: 6
-            color: Theme.surface
+          // ----- player selector chips (when multiple MPRIS sources exist) -----
+          Row {
+            anchors.horizontalCenter: parent.horizontalCenter
+            spacing: 5
+            visible: root.players.length > 1
 
-            Text {
-              anchors.centerIn: parent
-              visible: !root.hasArt
-              text: "󰎈"
-              font.family: Theme.font
-              font.pixelSize: 22
-              color: Theme.muted
-            }
+            Repeater {
+              model: root.players
 
-            Image {
-              id: art
-              anchors.fill: parent
-              visible: root.hasArt
-              asynchronous: true
-              fillMode: Image.PreserveAspectCrop
-              source: root.hasArt ? root.player.trackArtUrl : ""
-              sourceSize.width: 112
-              sourceSize.height: 112
-              layer.enabled: root.hasArt
-              layer.effect: OpacityMask {
-                maskSource: Rectangle {
-                  width: 56; height: 56; radius: 6
+              Rectangle {
+                id: pChip
+                required property var modelData
+                required property int index
+                readonly property bool sel: index === root.playerIndex
+
+                width: Math.min(82, pChipTxt.implicitWidth + 14)
+                height: 19
+                radius: 5
+                color: sel ? Theme.accent
+                     : (pChipMa.containsMouse ? Theme.hover : Theme.surface)
+                border.width: 1
+                border.color: sel ? Theme.accent : Theme.border
+                scale: pChipMa.pressed ? 0.94 : 1
+                Behavior on color { ColorAnimation { duration: 150 } }
+                Behavior on scale { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
+
+                Text {
+                  id: pChipTxt
+                  anchors.centerIn: parent
+                  width: parent.width - 8
+                  horizontalAlignment: Text.AlignHCenter
+                  elide: Text.ElideRight
+                  textFormat: Text.PlainText
+                  text: pChip.modelData.identity || ("Player " + (pChip.index + 1))
+                  font.family: Theme.font
+                  font.bold: pChip.sel
+                  font.pixelSize: 9
+                  color: pChip.sel ? Theme.deep : (pChipMa.containsMouse ? Theme.text : Theme.muted)
+                }
+
+                MouseArea {
+                  id: pChipMa
+                  anchors.fill: parent
+                  hoverEnabled: true
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: {
+                    if (pChip.index === root.playerIndex) return;
+                    const delta = pChip.index > root.playerIndex ? 1 : -1;
+                    root.manual = true;
+                    root.playerIndex = pChip.index;
+                    root.slideAnimate = false;
+                    root.slideOfs = -delta * 28;
+                    Qt.callLater(function() { root.slideAnimate = true; root.slideOfs = 0; });
+                  }
                 }
               }
             }
           }
 
+          // ----- art + track info -----
+          Row {
+            width: parent.width
+            spacing: 10
+
+            Rectangle {
+              width: 58; height: 58; radius: 8
+              color: Theme.surface
+              border.width: 1
+              border.color: Theme.border
+
+              Text {
+                anchors.centerIn: parent
+                visible: !root.hasArt || art.status !== Image.Ready
+                text: "󰎈"
+                font.family: Theme.font
+                font.pixelSize: 22
+                color: Theme.muted
+              }
+
+              Image {
+                id: art
+                anchors.fill: parent
+                anchors.margins: 1
+                visible: root.hasArt
+                asynchronous: true
+                fillMode: Image.PreserveAspectCrop
+                source: root.hasArt ? root.player.trackArtUrl : ""
+                sourceSize.width: 116
+                sourceSize.height: 116
+                opacity: status === Image.Ready ? 1 : 0
+                Behavior on opacity { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+                layer.enabled: root.hasArt
+                layer.effect: OpacityMask {
+                  maskSource: Rectangle {
+                    width: 56; height: 56; radius: 7
+                  }
+                }
+              }
+            }
+
+            Column {
+              anchors.verticalCenter: parent.verticalCenter
+              width: col.width - 58 - 10
+              spacing: 3
+
+              Text {
+                width: parent.width
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+                text: root.player && root.player.trackTitle ? root.player.trackTitle : "Nothing playing"
+                font.family: Theme.font
+                font.bold: true
+                font.pixelSize: 12
+                color: Theme.text
+              }
+
+              Text {
+                width: parent.width
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+                text: root.player && root.player.trackArtist ? root.player.trackArtist : ""
+                visible: text !== ""
+                font.family: Theme.font
+                font.pixelSize: 10
+                color: Theme.muted
+              }
+
+              Text {
+                width: parent.width
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+                visible: root.player !== null && root.players.length === 1
+                text: root.player ? root.player.identity : ""
+                font.family: Theme.font
+                font.pixelSize: 9
+                color: Theme.idleText
+              }
+            }
+          }
+
+          // ----- seekable progress bar -----
           Column {
-            anchors.verticalCenter: parent.verticalCenter
-            width: 240 - 56 - 10
-            spacing: 3
+            visible: root.hasProgress
+            width: parent.width
+            spacing: 4
 
-            Text {
+            Item {
+              id: seekWrap
               width: parent.width
-              elide: Text.ElideRight
-              text: root.player && root.player.trackTitle ? root.player.trackTitle : "Nothing playing"
-              font.family: Theme.font
-              font.bold: true
-              font.pixelSize: 12
-              color: Theme.accent
+              height: 12
+
+              Rectangle {
+                anchors.verticalCenter: parent.verticalCenter
+                width: parent.width
+                height: seekMa.containsMouse || seekMa.pressed ? 6 : 4
+                radius: height / 2
+                color: Theme.surface
+                Behavior on height { NumberAnimation { duration: 130; easing.type: Easing.OutCubic } }
+
+                Rectangle {
+                  width: Math.max(0, Math.min(parent.width, parent.width * root.progFrac))
+                  height: parent.height
+                  radius: parent.radius
+                  color: Theme.accent
+                  Behavior on width { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+                }
+
+                Rectangle {
+                  x: Math.max(0, Math.min(parent.width, parent.width * root.progFrac)) - width / 2
+                  anchors.verticalCenter: parent.verticalCenter
+                  width: 10; height: 10; radius: 5
+                  color: Theme.text
+                  scale: seekMa.containsMouse || seekMa.pressed ? 1 : 0
+                  Behavior on scale { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+                }
+              }
+
+              MouseArea {
+                id: seekMa
+                anchors.fill: parent
+                hoverEnabled: true
+                enabled: root.player !== null && root.player.canSeek && root.trackLen > 0
+                cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                onPressed: mouse => applySeek(mouse.x)
+                onPositionChanged: mouse => { if (pressed) applySeek(mouse.x); }
+
+                function applySeek(mx) {
+                  if (!root.player || width <= 0 || root.trackLen <= 0) return;
+                  const f = Math.max(0, Math.min(1, mx / width));
+                  root.player.position = f * root.trackLen;
+                  root.posTick++;
+                }
+              }
             }
 
-            Text {
+            Item {
               width: parent.width
-              elide: Text.ElideRight
-              text: root.player && root.player.trackArtist ? root.player.trackArtist : ""
-              visible: text !== ""
-              font.family: Theme.font
-              font.pixelSize: 10
-              color: Theme.muted
+              height: 11
+
+              Text {
+                anchors.left: parent.left
+                text: root.fmtTime(root.curPos)
+                font.family: Theme.font
+                font.pixelSize: 9
+                color: Theme.muted
+              }
+
+              Text {
+                anchors.right: parent.right
+                text: root.fmtTime(root.trackLen)
+                font.family: Theme.font
+                font.pixelSize: 9
+                color: Theme.muted
+              }
             }
-
-            // which source this is (shown only when more than one exists)
-            Text {
-              width: parent.width
-              elide: Text.ElideRight
-              visible: root.players.length > 1
-              text: root.player ? root.player.identity : ""
-              font.family: Theme.font
-              font.pixelSize: 9
-              color: Theme.muted
-            }
-          }
-        }
-
-        // ----- controls -----
-        component Ctrl: Item {
-          id: ctrl
-
-          property string glyph
-          property bool dim: false
-          signal activated
-
-          implicitWidth: 34
-          implicitHeight: 28
-
-          Text {
-            anchors.centerIn: parent
-            text: ctrl.glyph
-            font.family: Theme.font
-            font.bold: true
-            font.pixelSize: 13
-            color: ctrl.dim ? Theme.muted : (ctrlMa.containsMouse ? Theme.accent : Theme.text)
-            Behavior on color { ColorAnimation { duration: 200 } }
           }
 
-          MouseArea {
-            id: ctrlMa
-            anchors.fill: parent
-            hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor
-            onClicked: ctrl.activated()
-          }
-        }
+          // ----- controls -----
+          component Ctrl: Rectangle {
+            id: ctrl
 
-        Row {
-          anchors.horizontalCenter: parent.horizontalCenter
-          spacing: 6
+            property string glyph
+            property bool dim: false
+            signal activated
 
-          Ctrl {
-            glyph: "󰒮"
-            dim: !(root.player && root.player.canGoPrevious)
-            onActivated: if (root.player && root.player.canGoPrevious) root.player.previous()
-          }
-
-          Rectangle {
-            width: 42; height: 28; radius: 6
-            color: playMa.containsMouse ? Theme.hover : Theme.surface
-            Behavior on color { ColorAnimation { duration: 200 } }
-            scale: playMa.containsMouse ? 1.06 : 1
-            Behavior on scale { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+            width: 34
+            height: 28
+            radius: 7
+            color: !ctrl.dim && ctrlMa.containsMouse ? Theme.hover : "transparent"
+            scale: ctrlMa.pressed ? 0.9 : (!ctrl.dim && ctrlMa.containsMouse ? 1.08 : 1)
+            Behavior on color { ColorAnimation { duration: 150 } }
+            Behavior on scale { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
 
             Text {
               anchors.centerIn: parent
-              text: root.playing ? "󰏤" : "󰐊"
+              text: ctrl.glyph
               font.family: Theme.font
               font.bold: true
-              font.pixelSize: 15
-              color: Theme.text
+              font.pixelSize: 13
+              color: ctrl.dim ? Theme.idleText : (ctrlMa.containsMouse ? Theme.accent : Theme.text)
+              Behavior on color { ColorAnimation { duration: 150 } }
             }
 
             MouseArea {
-              id: playMa
+              id: ctrlMa
               anchors.fill: parent
               hoverEnabled: true
-              cursorShape: Qt.PointingHandCursor
-              onClicked: if (root.player) root.player.togglePlaying()
+              cursorShape: ctrl.dim ? Qt.ArrowCursor : Qt.PointingHandCursor
+              onClicked: ctrl.activated()
             }
           }
 
-          Ctrl {
-            glyph: "󰒭"
-            dim: !(root.player && root.player.canGoNext)
-            onActivated: if (root.player && root.player.canGoNext) root.player.next()
+          Row {
+            anchors.horizontalCenter: parent.horizontalCenter
+            spacing: 8
+
+            Ctrl {
+              glyph: "󰒮"
+              dim: !(root.player && root.player.canGoPrevious)
+              onActivated: if (root.player && root.player.canGoPrevious) root.player.previous()
+            }
+
+            Rectangle {
+              width: 46; height: 30; radius: 8
+              color: playMa.containsMouse ? Theme.accent : Theme.surface
+              border.width: 1
+              border.color: playMa.containsMouse ? Theme.accent : Theme.border
+              scale: playMa.pressed ? 0.92 : (playMa.containsMouse ? 1.07 : 1)
+              Behavior on color { ColorAnimation { duration: 160 } }
+              Behavior on border.color { ColorAnimation { duration: 160 } }
+              Behavior on scale { NumberAnimation { duration: 130; easing.type: Easing.OutCubic } }
+
+              Text {
+                anchors.centerIn: parent
+                text: root.playing ? "󰏤" : "󰐊"
+                font.family: Theme.font
+                font.bold: true
+                font.pixelSize: 15
+                color: playMa.containsMouse ? Theme.deep : Theme.text
+                Behavior on color { ColorAnimation { duration: 160 } }
+              }
+
+              MouseArea {
+                id: playMa
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: if (root.player) root.player.togglePlaying()
+              }
+            }
+
+            Ctrl {
+              glyph: "󰒭"
+              dim: !(root.player && root.player.canGoNext)
+              onActivated: if (root.player && root.player.canGoNext) root.player.next()
+            }
           }
         }
-      }
       }
     }
 

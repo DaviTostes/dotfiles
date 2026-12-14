@@ -71,9 +71,8 @@ Rectangle {
         id: tipTimer
         property bool elapsed: false
         interval: 450
-        running: root.tooltip !== "" && ma.containsMouse
+        running: root.tooltip !== "" && ma.containsMouse && !elapsed
         onTriggered: tipTimer.elapsed = true
-        onRunningChanged: if (!running) tipTimer.elapsed = false
     }
 
     Text {
@@ -92,6 +91,7 @@ Rectangle {
         anchors.fill: parent
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
+        onContainsMouseChanged: if (!containsMouse) tipTimer.elapsed = false
         onClicked: root.clicked()
     }
 }

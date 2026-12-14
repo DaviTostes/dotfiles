@@ -42,17 +42,10 @@ hl.on("hyprland.start", function()
   hl.exec_cmd("hypridle")
   hl.exec_cmd("awww-daemon")
   hl.exec_cmd("$HOME/.config/hypr/scripts/wallpaper-apply")
-  hl.exec_cmd("swayosd-server")
   hl.exec_cmd("wl-paste --watch cliphist store")
   hl.exec_cmd("goytn")
   hl.exec_cmd("maily")
-  hl.exec_cmd("ksecretd")
   hl.exec_cmd("setsid -f $HOME/.local/bin/xembed-tray")
-
-  -- DLNA renderer: auror announces this machine as a UPnP MediaRenderer and
-  -- plays casts through mpv; the right bar's Auror pill drives it over its
-  -- local HTTP API. Skip the spawn if one is already running.
-  hl.exec_cmd("pgrep -x auror >/dev/null 2>&1 || setsid -f auror")
 
   -- E-ink PC stats display on the Xteink reader over USB serial. The launcher
   -- holds a flock, so a second copy exits instead of fighting over the port.
@@ -63,11 +56,11 @@ end)
 ---- WORKSPACES ----
 --------------------
 
--- local primaryMonitor   = "DP-2"
--- local secondaryMonitor = "HDMI-A-1"
---
--- hl.workspace_rule({ workspace = "2", monitor = primaryMonitor, default = false })
--- hl.workspace_rule({ workspace = "1", monitor = secondaryMonitor, default = true })
+local primaryMonitor   = "DP-2"
+local secondaryMonitor = "HDMI-A-1"
+
+hl.workspace_rule({ workspace = "2", monitor = primaryMonitor, default = false })
+hl.workspace_rule({ workspace = "1", monitor = secondaryMonitor, default = true })
 
 ---------------------
 ---- MY PROGRAMS ----
@@ -78,7 +71,7 @@ local fileManager = "pcmanfm"
 local menu        = "qs ipc call launcher toggle"
 local clipHistory = "qs ipc call clipboard toggle"
 local browser     = "helium-browser"
-local discord     = "discord"
+local discord     = "discord --password-store=gnome-libsecret"
 local btManager   = "qs ipc call settings open bluetooth"
 local wifiManager = "qs ipc call settings open wifi"
 local vpnManager  = "qs ipc call settings open vpn"
@@ -213,24 +206,6 @@ hl.device({
 ---- WINDOW RULES ----
 ----------------------
 
-hl.window_rule({
-  name   = "octo-launcher",
-  match  = { title = "Octo Launcher" },
-  float  = true,
-  center = true,
-  size   = { 1200, 800 }
-})
-
-hl.window_rule({
-  name      = "magic-keep",
-  match     = { class = "magic-keep" },
-  workspace = "special:magic",
-  no_focus  = true,
-  float     = true,
-  move      = { 10, 10 },
-  size      = { 10, 10 },
-})
-
 -- No windowrule for World of Warcraft: the game runs inside gamescope
 -- (`gamescope -f` in ~/.local/bin/battlenet), so what Hyprland sees is the
 -- gamescope toplevel on a virtual 16:9 output and there is nothing left to
@@ -273,12 +248,6 @@ for _, app in ipairs(sideApps) do
   })
 end
 
-hl.window_rule({
-  name             = "victory",
-  match            = { class = "^victory\\.exe$" },
-  fullscreen_state = "2 1",
-})
-
 ---------------------
 ---- KEYBINDINGS ----
 ---------------------
@@ -293,12 +262,12 @@ local function alt(suffix) return superAlt .. " + " .. suffix end
 
 local exec = hl.dsp.exec_cmd
 
-local function osd(arg) return exec("swayosd-client " .. arg) end
+local function wpctl(arg) return exec("wpctl " .. arg) end
 local function brightness(arg) return exec("brightnessctl set " .. arg) end
 
 hl.bind(mod("Return"), exec(terminal))
 hl.bind(mod("C"), hl.dsp.window.close())
-hl.bind(shift("M"), exec("command -v hyprshutdown >/dev/null 2>&1 && hyprshutdown || hyprctl dispatch 'hl.dsp.exit()'"))
+hl.bind(shift("M"), exec("command -v hyprshutdown >/dev/null 2>&1 && hyprshutdown || hyprctl dispatch exit"))
 hl.bind(mod("E"), exec(fileManager))
 hl.bind(mod("V"), hl.dsp.window.float({ action = "toggle" }))
 hl.bind(mod("space"), exec(menu))
@@ -309,7 +278,7 @@ hl.bind(mod("T"), hl.dsp.layout("togglesplit"))
 
 hl.bind(mod("B"), exec(browser))
 hl.bind(mod("D"), exec(discord))
-hl.bind(mod("Z"), exec("zapgo"))
+hl.bind(mod("Z"), exec("$HOME/.local/bin/zapgo"))
 hl.bind(shift("Z"), exec("Telegram"))
 hl.bind(shift("T"), exec("qs ipc call typetest toggle"))  -- desktop typing test on/off
 hl.bind(shift("B"), exec(btManager))
@@ -322,9 +291,7 @@ hl.bind(mod("U"), exec("pavucontrol"))
 hl.bind(mod("N"), exec("qs ipc call notifs toggle"))    -- calendar + notifications panel
 hl.bind(shift("N"), exec("qs ipc call notifs clear"))
 hl.bind(shift("G"), exec("qs ipc call github toggle"))   -- GitHub PRs / actions panel
-
-hl.bind(mod("A"), exec("qs ipc call opencode toggleExpanded"))
-hl.bind(shift("A"), exec("qs ipc call opencode voice"))      -- docked (small) panel, straight into Voice Mode
+hl.bind(mod("A"), exec("qs ipc call assistant toggle"))  -- Gemini Live voice assistant
 
 hl.bind("PRINT", exec("hyprshot -m window"))
 hl.bind("SHIFT + PRINT", exec("hyprshot -m region"))
@@ -387,9 +354,9 @@ hl.bind(mod("mouse_up"), hl.dsp.focus({ workspace = "e-1" }))
 hl.bind(mod("mouse:272"), hl.dsp.window.drag(), { mouse = true })
 hl.bind(mod("mouse:273"), hl.dsp.window.resize(), { mouse = true })
 
-hl.bind("XF86AudioRaiseVolume", osd("--output-volume raise"), { repeating = true })
-hl.bind("XF86AudioLowerVolume", osd("--output-volume lower"), { repeating = true })
-hl.bind("XF86AudioMute", osd("--output-volume mute-toggle"), { locked = true })
+hl.bind("XF86AudioRaiseVolume", wpctl("set-volume -l 1.5 @DEFAULT_AUDIO_SINK@ 5%+"), { repeating = true })
+hl.bind("XF86AudioLowerVolume", wpctl("set-volume @DEFAULT_AUDIO_SINK@ 5%-"), { repeating = true })
+hl.bind("XF86AudioMute", wpctl("set-mute @DEFAULT_AUDIO_SINK@ toggle"), { locked = true })
 
 hl.bind("XF86MonBrightnessUp", brightness("+5%"), { repeating = true })
 hl.bind("XF86MonBrightnessDown", brightness("5%-"), { repeating = true })

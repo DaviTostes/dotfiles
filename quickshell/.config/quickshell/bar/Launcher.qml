@@ -26,12 +26,45 @@ PanelWindow {
   id: root
 
   property bool open: false
+  signal runAction(string action)
+
+  // live mode derived from the search box prefix: "app" | "calc" | "cmd"
+  readonly property string queryRaw: field ? field.text : ""
+  readonly property string mode: {
+    const t = queryRaw.trim();
+    if (t.startsWith("=")) return "calc";
+    if (t.startsWith(">")) return "cmd";
+    return "app";
+  }
+  property string calcResult: ""
+  property string calcError: ""
+
+  readonly property var commands: [
+    { id: "assistant",           name: "Voice Assistant (Gemini Live)", sub: "SUPER+A · voice + web + PC", icon: "\uf130" },
+    { id: "settings:audio",      name: "Audio Mixer",            sub: "Control Center", icon: "\uf028" },
+    { id: "settings:wifi",       name: "Wi-Fi Networks",         sub: "Control Center", icon: "\uf1eb" },
+    { id: "settings:bluetooth",  name: "Bluetooth Devices",      sub: "Control Center", icon: "\uf293" },
+    { id: "settings:vpn",        name: "Proton VPN",             sub: "Control Center", icon: "\uf023" },
+    { id: "settings:appearance", name: "Wallpapers & Appearance",sub: "Control Center", icon: "\uf03e" },
+    { id: "github",              name: "GitHub Panel",           sub: "PRs · Inbox · Actions", icon: "\uf09b" },
+    { id: "notifs",              name: "Calendar & Notifications",sub: "Toggle panel",  icon: "\uf073" },
+    { id: "clipboard",           name: "Clipboard History",      sub: "cliphist",       icon: "\uf0c5" },
+    { id: "toggle:dnd",          name: "Toggle Do Not Disturb",  sub: "Notifications",  icon: "\uf1f7" },
+    { id: "toggle:caffeine",     name: "Toggle Caffeine",        sub: "Inhibit idle lock", icon: "\uf0f4" },
+    { id: "toggle:record",       name: "Toggle Screen Recording",sub: "wf-recorder",    icon: "\uf111" },
+    { id: "toggle:mute",         name: "Toggle Mute",            sub: "Audio output",   icon: "\uf026" },
+    { id: "sys:lock",            name: "Lock Screen",            sub: "hyprlock",       icon: "\uf023" },
+    { id: "sys:suspend",         name: "Suspend",                sub: "systemctl",      icon: "\uf186" },
+    { id: "sys:reboot",          name: "Reboot",                 sub: "systemctl",      icon: "\uf01e" },
+    { id: "sys:poweroff",        name: "Power Off",              sub: "systemctl",      icon: "\uf011" },
+    { id: "sys:reload",          name: "Reload Quickshell",      sub: "Restart shell",  icon: "\uf021" }
+  ]
 
   // stays mapped briefly while closing so the fades can play (same trick
   // as HyprConfig's hideTimer)
   visible: root.open || hideTimer.running
 
-  Timer { id: hideTimer; interval: 150 }
+  Timer { id: hideTimer; interval: 190 }
 
   color: "transparent"
   anchors {
@@ -148,8 +181,177 @@ PanelWindow {
     root.selected = 0;
   }
 
+  // ---------------------------------------------------------------
+  // safe recursive-descent math evaluator (for `=` mode — no eval)
+  // ---------------------------------------------------------------
+  function evalMath(src) {
+    const tokens = [];
+    let i = 0;
+    while (i < src.length) {
+      const ch = src[i];
+      if (ch === " " || ch === "\t" || ch === ",") { i++; continue; }
+      if ((ch >= "0" && ch <= "9") || ch === ".") {
+        let j = i;
+        while (j < src.length && ((src[j] >= "0" && src[j] <= "9") || src[j] === ".")) j++;
+        let val = parseFloat(src.slice(i, j));
+        if (isNaN(val)) return { ok: false, err: "invalid number" };
+        if (j < src.length) {
+          const suf = src[j].toLowerCase();
+          if (suf === "k") { val *= 1e3; j++; }
+          else if (suf === "m") { val *= 1e6; j++; }
+          else if (suf === "b") { val *= 1e9; j++; }
+        }
+        tokens.push({ t: "num", v: val });
+        i = j;
+        continue;
+      }
+      if ((ch >= "a" && ch <= "z") || (ch >= "A" && ch <= "Z")) {
+        let j = i;
+        while (j < src.length && /[a-zA-Z0-9_]/.test(src[j])) j++;
+        tokens.push({ t: "id", v: src.slice(i, j).toLowerCase() });
+        i = j;
+        continue;
+      }
+      if ("+-*/%^()".indexOf(ch) >= 0) {
+        tokens.push({ t: "op", v: ch });
+        i++;
+        continue;
+      }
+      return { ok: false, err: "unexpected '" + ch + "'" };
+    }
+    if (tokens.length === 0) return { ok: false, err: "" };
+
+    let pos = 0;
+    function peek() { return pos < tokens.length ? tokens[pos] : null; }
+    function next() { return tokens[pos++]; }
+
+    function parseExpr() {
+      let left = parseTerm();
+      while (peek() && peek().t === "op" && (peek().v === "+" || peek().v === "-")) {
+        const op = next().v;
+        const right = parseTerm();
+        left = op === "+" ? left + right : left - right;
+      }
+      return left;
+    }
+
+    function parseTerm() {
+      let left = parsePower();
+      while (peek() && peek().t === "op" && (peek().v === "*" || peek().v === "/" || peek().v === "%")) {
+        const op = next().v;
+        const right = parsePower();
+        if (op === "*") left = left * right;
+        else if (op === "/") left = left / right;
+        else left = left % right;
+      }
+      return left;
+    }
+
+    function parsePower() {
+      let base = parseUnary();
+      if (peek() && peek().t === "op" && peek().v === "^") {
+        next();
+        const exp = parsePower();
+        return Math.pow(base, exp);
+      }
+      return base;
+    }
+
+    function parseUnary() {
+      if (peek() && peek().t === "op" && (peek().v === "+" || peek().v === "-")) {
+        const op = next().v;
+        const v = parseUnary();
+        return op === "-" ? -v : v;
+      }
+      return parsePrimary();
+    }
+
+    function parsePrimary() {
+      const tk = peek();
+      if (!tk) throw new Error("incomplete");
+      if (tk.t === "num") { next(); return tk.v; }
+      if (tk.t === "id") {
+        next();
+        if (tk.v === "pi") return Math.PI;
+        if (tk.v === "e") return Math.E;
+        if (peek() && peek().t === "op" && peek().v === "(") {
+          next();
+          const arg = parseExpr();
+          if (!peek() || peek().t !== "op" || peek().v !== ")") throw new Error("missing ')'");
+          next();
+          if (tk.v === "sqrt") return Math.sqrt(arg);
+          if (tk.v === "abs") return Math.abs(arg);
+          if (tk.v === "round") return Math.round(arg);
+          if (tk.v === "floor") return Math.floor(arg);
+          if (tk.v === "ceil") return Math.ceil(arg);
+          if (tk.v === "sin") return Math.sin(arg);
+          if (tk.v === "cos") return Math.cos(arg);
+          if (tk.v === "tan") return Math.tan(arg);
+          if (tk.v === "log") return Math.log10(arg);
+          if (tk.v === "ln") return Math.log(arg);
+          throw new Error("unknown fn '" + tk.v + "'");
+        }
+        throw new Error("unknown '" + tk.v + "'");
+      }
+      if (tk.t === "op" && tk.v === "(") {
+        next();
+        const v = parseExpr();
+        if (!peek() || peek().t !== "op" || peek().v !== ")") throw new Error("missing ')'");
+        next();
+        return v;
+      }
+      throw new Error("syntax error");
+    }
+
+    try {
+      const res = parseExpr();
+      if (pos !== tokens.length) return { ok: false, err: "trailing tokens" };
+      if (!isFinite(res)) return { ok: false, err: "not finite" };
+      const rounded = Math.abs(res - Math.round(res)) < 1e-10
+          ? String(Math.round(res))
+          : String(Number(res.toPrecision(12)));
+      return { ok: true, val: rounded };
+    } catch (e) {
+      return { ok: false, err: e.message || "invalid" };
+    }
+  }
+
   function update() {
     const q = field.text.trim();
+
+    if (q.startsWith("=")) {
+      const expr = q.slice(1).trim();
+      const ev = root.evalMath(expr);
+      root.calcResult = ev.ok ? ev.val : "";
+      root.calcError = ev.ok ? "" : ev.err;
+      root.setResults([]);
+      return;
+    }
+
+    root.calcResult = "";
+    root.calcError = "";
+
+    if (q.startsWith(">")) {
+      const cq = q.slice(1).trim().toLowerCase();
+      const out = [];
+      if (cq === "") {
+        for (let i = 0; i < root.commands.length; i++)
+          out.push({ kind: "cmd", cmd: root.commands[i] });
+      } else {
+        const hits = [];
+        for (let i = 0; i < root.commands.length; i++) {
+          const c = root.commands[i];
+          const s = Math.max(root.score(cq, c.name.toLowerCase()),
+                             root.score(cq, c.sub.toLowerCase()) * 0.7);
+          if (s > 0) hits.push({ s: s, c: c });
+        }
+        hits.sort((a, b) => b.s - a.s);
+        for (let i = 0; i < hits.length; i++) out.push({ kind: "cmd", cmd: hits[i].c });
+      }
+      root.setResults(out);
+      return;
+    }
+
     // resolve frecency once per entry up front: usageRank() reads Date.now()
     // and the usage map, and the comparators below run O(n log n) times
     const now = Date.now();
@@ -260,11 +462,23 @@ PanelWindow {
   }
 
   function activate() {
-    const app = root.results[root.selected];
-    if (!app) return;
-    root.record(app);
+    if (root.mode === "calc") {
+      if (root.calcResult === "") return;
+      const ans = root.calcResult;
+      root.close();
+      Quickshell.execDetached(["wl-copy", "--", ans]);
+      return;
+    }
+    const item = root.results[root.selected];
+    if (!item) return;
+    if (item.kind === "cmd") {
+      root.close();
+      root.runAction(item.cmd.id);
+      return;
+    }
+    root.record(item);
     root.close();
-    app.entry.execute();
+    item.entry.execute();
   }
 
   // resolved icon URL for a record, resolved at most once per app
@@ -343,7 +557,11 @@ PanelWindow {
     else root.openFocused();
   }
 
-  function close() { root.open = false; }
+  function close() {
+    if (!root.open) return;
+    root.open = false;
+    hideTimer.restart();
+  }
 
   // ---------------------------------------------------------------
   // visuals — Pomodoro palette, same motion as the bar dropdowns
@@ -369,16 +587,20 @@ PanelWindow {
     anchors.centerIn: parent
     width: 580
     height: col.implicitHeight + 20
-    radius: 8
+    radius: 10
     color: Theme.bg
     border.color: Theme.border
     border.width: 1
     clip: true
 
     opacity: root.open ? 1 : 0
-    scale: root.open ? 1 : 0.98
+    scale: root.open ? 1 : 0.97
     Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
     Behavior on scale { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+    transform: Translate {
+      y: root.open ? 0 : -10
+      Behavior on y { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+    }
 
     // swallows clicks on the card's padding so they don't reach the scrim
     MouseArea { anchors.fill: parent }
@@ -408,11 +630,14 @@ PanelWindow {
       // ----- search field -----
       Rectangle {
         width: parent.width
-        height: 40
-        radius: 6
+        height: 42
+        radius: 8
         color: Theme.surface
-        border.color: field.activeFocus ? Theme.muted : Theme.border
+        border.color: root.mode === "calc" ? Theme.live
+                    : root.mode === "cmd" ? Theme.accent
+                    : (field.activeFocus ? Theme.accent2 : Theme.border)
         border.width: 1
+        Behavior on border.color { ColorAnimation { duration: 150 } }
 
         Text {
           id: searchIcon
@@ -420,10 +645,15 @@ PanelWindow {
           anchors.left: parent.left
           anchors.leftMargin: 12
           anchors.verticalCenter: parent.verticalCenter
-          text: "\uf002"
+          text: root.mode === "calc" ? "\uf1ec"
+              : root.mode === "cmd" ? "\uf120"
+              : "\uf002"
           font.family: Theme.font
           font.pixelSize: 13
-          color: Theme.muted
+          color: root.mode === "calc" ? Theme.live
+               : root.mode === "cmd" ? Theme.accent
+               : Theme.muted
+          Behavior on color { ColorAnimation { duration: 150 } }
         }
 
         TextField {
@@ -431,14 +661,14 @@ PanelWindow {
 
           anchors.left: searchIcon.right
           anchors.leftMargin: 10
-          anchors.right: parent.right
-          anchors.rightMargin: 12
+          anchors.right: modeBadge.left
+          anchors.rightMargin: 8
           anchors.verticalCenter: parent.verticalCenter
           background: null
           focus: root.open
-          placeholderText: "Search..."
+          placeholderText: "Search apps…  (= calc · > commands)"
           placeholderTextColor: Theme.idleText
-          color: Theme.accent
+          color: Theme.text
           font.family: Theme.font
           font.pixelSize: 14
           selectionColor: Theme.hover
@@ -450,38 +680,154 @@ PanelWindow {
           Keys.onEnterPressed: root.activate()
           Keys.onEscapePressed: root.close()
         }
+
+        Rectangle {
+          id: modeBadge
+          anchors.right: parent.right
+          anchors.rightMargin: 10
+          anchors.verticalCenter: parent.verticalCenter
+          width: modeLbl.implicitWidth + 12
+          height: 20
+          radius: 5
+          color: root.mode === "calc" ? Qt.alpha(Theme.live, 0.16)
+               : root.mode === "cmd" ? Qt.alpha(Theme.accent, 0.16)
+               : Theme.bg
+          border.width: 1
+          border.color: root.mode === "calc" ? Qt.alpha(Theme.live, 0.45)
+                      : root.mode === "cmd" ? Qt.alpha(Theme.accent, 0.45)
+                      : Theme.border
+          Behavior on color { ColorAnimation { duration: 150 } }
+
+          Text {
+            id: modeLbl
+            anchors.centerIn: parent
+            text: root.mode === "calc" ? "CALC" : root.mode === "cmd" ? "CMD" : "APPS"
+            font.family: Theme.font
+            font.bold: true
+            font.pixelSize: 9
+            color: root.mode === "calc" ? Theme.live
+                 : root.mode === "cmd" ? Theme.accent
+                 : Theme.muted
+          }
+        }
+      }
+
+      // ----- inline calculator result card (= mode) -----
+      Rectangle {
+        visible: root.mode === "calc"
+        width: parent.width
+        height: 68
+        radius: 8
+        color: Theme.surface
+        border.width: 1
+        border.color: root.calcResult !== "" ? Qt.alpha(Theme.live, 0.45) : Theme.border
+        Behavior on border.color { ColorAnimation { duration: 150 } }
+
+        Column {
+          anchors.left: parent.left
+          anchors.leftMargin: 14
+          anchors.right: copyHint.left
+          anchors.rightMargin: 10
+          anchors.verticalCenter: parent.verticalCenter
+          spacing: 2
+
+          Text {
+            width: parent.width
+            elide: Text.ElideRight
+            textFormat: Text.PlainText
+            text: root.calcResult !== "" ? ("= " + root.calcResult)
+                : (root.calcError !== "" ? root.calcError : "type a math expression, e.g. = 1490 * 0.85")
+            font.family: Theme.font
+            font.bold: root.calcResult !== ""
+            font.pixelSize: root.calcResult !== "" ? 22 : 12
+            color: root.calcResult !== "" ? Theme.live
+                 : (root.calcError !== "" ? Theme.err : Theme.muted)
+          }
+        }
+
+        Text {
+          id: copyHint
+          visible: root.calcResult !== ""
+          anchors.right: parent.right
+          anchors.rightMargin: 14
+          anchors.verticalCenter: parent.verticalCenter
+          text: "Enter to copy"
+          font.family: Theme.font
+          font.pixelSize: 10
+          color: Theme.muted
+        }
+
+        MouseArea {
+          anchors.fill: parent
+          enabled: root.calcResult !== ""
+          cursorShape: Qt.PointingHandCursor
+          onClicked: root.activate()
+        }
       }
 
       // ----- results -----
       ListView {
         id: list
 
+        visible: root.mode !== "calc"
         width: parent.width
         height: Math.min(root.results.length, root.maxRows) * root.rowHeight
         clip: true
         model: root.results
+        currentIndex: root.selected
         boundsBehavior: Flickable.StopAtBounds
+        highlightFollowsCurrentItem: true
+        highlightMoveDuration: 130
+        highlight: Rectangle {
+          radius: 7
+          color: Theme.hover
+          border.width: 1
+          border.color: Qt.alpha(Theme.accent, 0.25)
+        }
 
-        delegate: Rectangle {
+        delegate: Item {
+          id: rowDel
           required property var modelData
           required property int index
+          readonly property bool isCmd: modelData && modelData.kind === "cmd"
 
           width: list.width
           height: root.rowHeight
-          radius: 6
-          color: index === root.selected ? Theme.hover
-               : rowMouse.containsMouse ? Theme.surface : "transparent"
-          Behavior on color { ColorAnimation { duration: 150 } }
+
+          Rectangle {
+            anchors.fill: parent
+            radius: 7
+            color: rowDel.index !== root.selected && rowMouse.containsMouse
+                 ? Theme.surface : "transparent"
+            Behavior on color { ColorAnimation { duration: 120 } }
+          }
 
           IconImage {
             id: rowIcon
-
+            visible: !rowDel.isCmd
             anchors.left: parent.left
-            anchors.leftMargin: 8
+            anchors.leftMargin: 10
             anchors.verticalCenter: parent.verticalCenter
             width: 20
             height: 20
-            source: root.iconUrl(modelData)
+            scale: rowDel.index === root.selected ? 1.08 : 1.0
+            Behavior on scale { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+            source: !rowDel.isCmd ? root.iconUrl(rowDel.modelData) : ""
+          }
+
+          Text {
+            id: cmdIcon
+            visible: rowDel.isCmd
+            anchors.left: parent.left
+            anchors.leftMargin: 10
+            anchors.verticalCenter: parent.verticalCenter
+            width: 20
+            horizontalAlignment: Text.AlignHCenter
+            text: rowDel.isCmd ? rowDel.modelData.cmd.icon : ""
+            font.family: Theme.font
+            font.pixelSize: 13
+            color: rowDel.index === root.selected ? Theme.accent : Theme.accent2
+            Behavior on color { ColorAnimation { duration: 140 } }
           }
 
           Text {
@@ -492,15 +838,18 @@ PanelWindow {
             anchors.right: rowSub.left
             anchors.rightMargin: 8
             anchors.verticalCenter: parent.verticalCenter
-            text: modelData && modelData.entry ? modelData.entry.name : ""
-            color: index === root.selected ? Theme.accent : Theme.text
+            textFormat: Text.PlainText
+            text: rowDel.isCmd ? rowDel.modelData.cmd.name
+                : (rowDel.modelData && rowDel.modelData.entry ? rowDel.modelData.entry.name : "")
+            color: rowDel.index === root.selected ? Theme.accent : Theme.text
             font.family: Theme.font
+            font.bold: rowDel.index === root.selected
             font.pixelSize: 13
             elide: Text.ElideRight
-            Behavior on color { ColorAnimation { duration: 150 } }
+            Behavior on color { ColorAnimation { duration: 140 } }
           }
 
-          // generic name ("Web Browser") as a dim right-aligned hint
+          // generic name / command category as a dim right-aligned hint
           Text {
             id: rowSub
 
@@ -508,7 +857,9 @@ PanelWindow {
             anchors.rightMargin: 10
             anchors.verticalCenter: parent.verticalCenter
             width: Math.min(implicitWidth, 180)
-            text: modelData && modelData.entry ? modelData.entry.genericName : ""
+            textFormat: Text.PlainText
+            text: rowDel.isCmd ? rowDel.modelData.cmd.sub
+                : (rowDel.modelData && rowDel.modelData.entry ? rowDel.modelData.entry.genericName : "")
             color: Theme.muted
             font.family: Theme.font
             font.pixelSize: 11
@@ -522,8 +873,9 @@ PanelWindow {
             anchors.fill: parent
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
+            onEntered: if (root.selected !== rowDel.index) root.selected = rowDel.index
             onClicked: {
-              root.selected = index;
+              root.selected = rowDel.index;
               root.activate();
             }
           }

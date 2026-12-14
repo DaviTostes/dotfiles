@@ -18,9 +18,18 @@ PopupWindow {
   // swallow the clicks meant for it)
   property bool leftOfTarget: false
 
+  readonly property bool sideBarTarget: {
+    if (tip.leftOfTarget) return true;
+    if (!tip.target || !tip.target.QsWindow || !tip.target.QsWindow.window) return false;
+    const win = tip.target.QsWindow.window;
+    return win.width > 0 && win.width <= 64;
+  }
+
   // tooltips flip above their target when there is not enough space below it
-  // (pills near the bottom of the vertical side bar)
+  // (only for horizontal-bar tips; side-bar tips open to the left and already
+  // clamp vertically inside the bar window)
   readonly property bool above: {
+    if (tip.sideBarTarget) return false;
     if (!tip.target || !tip.target.QsWindow || !tip.target.QsWindow.window) return false;
     const win = tip.target.QsWindow.window;
     const sh = win.screen ? win.screen.height : 1080;
@@ -99,20 +108,17 @@ PopupWindow {
   }
 
   anchor.onAnchoring: {
+    if (!tip.target) return;
     // the anchor rect must match the target's box: without horizontal
     // edges/gravity the popup is centered on the rect, so a 1px rect would
     // center the popup on the pill's left edge instead of its middle.
     const p = tip.target.mapToItem(null, 0, 0);
     const win = tip.target.QsWindow.window;
     const ww = win && win.width > 0 ? win.width : 1920;
-    const sh = win && win.screen ? win.screen.height : 1080;
     // Pills in the narrow vertical side bar sit on the right edge: place their
     // tips to the LEFT (vertically centered, clamped to the bar's window
-    // height) so a tip can never cover the bar or run off the screen. The
-    // intelligence fan asks for this explicitly; the other side-bar pills get
-    // it automatically here.
-    const sideBar = win && win.width > 0 && win.width <= 64;
-    if (tip.leftOfTarget || sideBar) {
+    // height) so a tip can never cover the bar or run off the screen.
+    if (tip.sideBarTarget) {
       const wh = win && win.height > 0 ? win.height : 1040;
       anchor.rect.x = p.x - tip.implicitWidth - 14;
       anchor.rect.y = Math.max(8, Math.min(
@@ -142,10 +148,11 @@ PopupWindow {
   Item {
     id: fade
     anchors.fill: parent
-    opacity: tip.shown ? 1 : 0
+    readonly property bool visibleState: tip.active && tip.dwelled
+    opacity: visibleState ? 1 : 0
     Behavior on opacity { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
     transform: Translate {
-      y: tip.shown ? 0 : -5
+      y: fade.visibleState ? 0 : -5
       Behavior on y { NumberAnimation { duration: 170; easing.type: Easing.OutCubic } }
     }
 
@@ -202,6 +209,7 @@ PopupWindow {
 
         Text {
           text: tip.text
+          textFormat: Text.PlainText
           font.family: Theme.font
           font.bold: true
           font.pixelSize: 12
@@ -211,6 +219,7 @@ PopupWindow {
         Text {
           visible: tip.subtitle !== ""
           text: tip.subtitle
+          textFormat: Text.PlainText
           font.family: Theme.font
           font.pixelSize: 11
           color: Theme.muted

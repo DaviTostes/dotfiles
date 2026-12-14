@@ -30,6 +30,8 @@ PanelWindow {
   implicitHeight: root.radius
   color: "transparent"
   exclusionMode: ExclusionMode.Ignore
+  // decorative corner only: never swallow clicks meant for underlying windows
+  mask: Region {}
 
   Shape {
     anchors.fill: parent

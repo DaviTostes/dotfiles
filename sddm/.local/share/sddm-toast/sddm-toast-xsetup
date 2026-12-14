@@ -1,0 +1,85 @@
+#!/bin/sh
+# sddm-toast-xsetup — layout de monitores do greeter.
+#
+# O X11 não usa os mesmos nomes de conector que o Wayland/Hyprland. Neste
+# hardware (amdgpu), o Xorg chama os mesmos monitores de:
+#
+#   Hyprland       Xorg
+#   DP-2       ->  DisplayPort-1
+#   HDMI-A-1   ->  HDMI-A-0
+#
+# Por isso o script detecta pelo tipo de conector (DisplayPort/DP e HDMI),
+# aceitando os dois esquemas de nome, em vez de fixar DP-2/HDMI-A-1.
+#
+# Layout desejado (igual ao hyprland.lua):
+#
+#   HDMI-A-*   1920x1080 na vertical (hypr transform 1 = 90° anti-horário,
+#              que é o `--rotate left` do xrandr) em 0x0
+#   DP-*       1920x1080 horizontal, primário, em 1080x0
+#
+# O X11 não aceita coordenada negativa, então em vez do HDMI em x=-1080
+# usamos HDMI em 0x0 e DP em 1080x0: a ordem física (HDMI à esquerda do DP)
+# continua a mesma do compositor. O greeter do SDDM 0.21 abre uma view por
+# monitor, então cada tela desenha o tema no próprio tamanho.
+#
+# O framebuffer virtual precisa caber o HDMI girado (1080x1920) + o DP
+# (1920x1080), ou seja 3000x1920. Sem --fb o xrandr recusa/ignora o layout.
+set -u
+
+log() { logger -t sddm-toast-xsetup "$*" 2>/dev/null || true; }
+
+# Xsetup da distro (hoje só tem comentários, mas mantém o contrato do SDDM)
+[ -x /usr/share/sddm/scripts/Xsetup ] && /usr/share/sddm/scripts/Xsetup
+
+OUTPUTS=$(xrandr -q 2>/dev/null | awk '/ connected/{print $1}')
+
+# primeiro nome exato (aceita Wayland e X11), depois qualquer conector do tipo
+pick_exact() {
+    for want in "$@"; do
+        for got in $OUTPUTS; do
+            [ "$got" = "$want" ] && { printf '%s' "$got"; return 0; }
+        done
+    done
+    return 1
+}
+
+pick_prefix() {
+    for pfx in "$@"; do
+        for got in $OUTPUTS; do
+            case "$got" in
+                "$pfx"*) printf '%s' "$got"; return 0 ;;
+            esac
+        done
+    done
+    return 1
+}
+
+PRIMARY=$(pick_exact DP-2 DisplayPort-1 DisplayPort-2 DP-1 \
+          || pick_prefix DisplayPort DP-)
+VERT=$(pick_exact HDMI-A-1 HDMI-A-0 HDMI-1 HDMI-0 \
+       || pick_prefix HDMI)
+
+if [ -z "$PRIMARY" ]; then
+    log "nenhum conector DisplayPort/DP conectado; layout do greeter inalterado"
+    exit 0
+fi
+
+if [ -z "$VERT" ]; then
+    log "nenhum conector HDMI conectado; usando só $PRIMARY"
+    xrandr --output "$PRIMARY" --primary --pos 0x0 || true
+    exit 0
+fi
+
+# desligar antes evita "cannot find crtc" quando o layout atual conflita
+xrandr --output "$VERT" --off 2>/dev/null || true
+
+# HDMI girado ocupa 1080x1920; DP em 1080x0; total 3000x1920.
+if xrandr --fb 3000x1920 \
+          --output "$VERT" --auto --rotate left --pos 0x0 \
+          --output "$PRIMARY" --auto --primary --pos 1080x0; then
+    log "layout: $VERT rotate left @0x0, $PRIMARY primary @1080x0 (fb 3000x1920)"
+else
+    log "xrandr falhou ao aplicar $VERT rotate left @0x0 + $PRIMARY @1080x0"
+fi
+
+exit 0

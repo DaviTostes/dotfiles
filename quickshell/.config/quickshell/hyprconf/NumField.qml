@@ -33,10 +33,8 @@ Row {
             if (!isNaN(n)) {
                 const c = root.clamp(n);
                 if (c !== root.value) root.valueEdited(c);
-                else text = Qt.binding(() => root.textVal);
-            } else {
-                text = Qt.binding(() => root.textVal);
             }
+            text = Qt.binding(() => root.textVal);
         }
     }
 

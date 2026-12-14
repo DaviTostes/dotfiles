@@ -1,5 +1,4 @@
 import Quickshell
-import Quickshell.Io
 import Quickshell.Hyprland
 import QtQuick
 import "../hyprconf"
@@ -11,13 +10,30 @@ Pill {
 
   implicitWidth: wsArea.implicitWidth + 12
 
-  // 0.56 evaluates the argument of `hyprctl dispatch` as Lua, so legacy
-  // dispatcher strings fail — pass the Lua focus() form instead.
-  // (`hyprctl eval` only evaluates the expression, it does not execute it.)
-  Process {
-    id: wsProc
-    property int target: 0
-    command: ["hyprctl", "dispatch", "hl.dsp.focus({ workspace = " + target + " })"]
+  readonly property var monWorkspaces: {
+    const m = root.monitor;
+    if (!m) return [];
+    const list = [];
+    for (const ws of Hyprland.workspaces.values)
+      if (ws.monitor && ws.monitor.name == m.name && ws.id > 0) list.push(ws);
+    list.sort((a, b) => a.id - b.id);
+    return list;
+  }
+
+  // scroll on the workspaces pill cycles this monitor's workspaces
+  WheelHandler {
+    id: wheelHandler
+    acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+    onWheel: event => {
+      const list = root.monWorkspaces;
+      if (list.length < 2) return;
+      let cur = -1;
+      for (let i = 0; i < list.length; i++) if (list[i].active) { cur = i; break; }
+      if (cur < 0) return;
+      const step = event.angleDelta.y > 0 ? -1 : 1;
+      const next = list[(cur + step + list.length) % list.length];
+      if (next) Hyprland.dispatch("hl.dsp.focus({ workspace = " + next.id + " })");
+    }
   }
 
   Item {
@@ -41,47 +57,44 @@ Pill {
       radius: 10
       color: Theme.hover
 
-      Behavior on x { enabled: wsArea.ready; NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
-      Behavior on width { enabled: wsArea.ready; NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+      Behavior on x { enabled: wsArea.ready; NumberAnimation { duration: 190; easing.type: Easing.OutCubic } }
+      Behavior on width { enabled: wsArea.ready; NumberAnimation { duration: 190; easing.type: Easing.OutCubic } }
     }
 
     Row {
       id: row
-      spacing: 6
+      spacing: 4
 
       Repeater {
         model: ScriptModel {
-          values: {
-            const m = root.monitor;
-            if (!m) return [];
-            const list = [];
-            for (const ws of Hyprland.workspaces.values)
-              if (ws.monitor && ws.monitor.name == m.name && ws.id > 0) list.push(ws);
-            list.sort((a, b) => a.id - b.id);
-            return list;
-          }
+          values: root.monWorkspaces
         }
 
         Rectangle {
           id: btn
 
-          // HyprlandWorkspace for a real workspace, or the synthetic chip
-          // added above for the pinned opencode workspace
           required property var modelData
-
           readonly property bool isActive: modelData.active
+          readonly property int winCount:
+              modelData.toplevels && modelData.toplevels.values
+              ? modelData.toplevels.values.length : 0
 
-          implicitWidth: label.implicitWidth + 6
+          implicitWidth: chipRow.implicitWidth + 10
           implicitHeight: label.implicitHeight + 6
           radius: 10
           color: modelData.urgent && !modelData.active
               ? Qt.alpha(Theme.live, 0.5)
-              : "transparent"
+              : (!modelData.active && mouse.containsMouse ? Theme.surface : "transparent")
+          scale: mouse.pressed ? 0.9 : (mouse.containsMouse && !modelData.active ? 1.07 : 1)
+          Behavior on color { ColorAnimation { duration: 150 } }
+          Behavior on scale { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
 
           onIsActiveChanged: {
             if (isActive) {
               wsArea.activeBtn = btn;
               wsArea.ready = true;
+            } else if (wsArea.activeBtn === btn) {
+              wsArea.activeBtn = null;
             }
           }
           Component.onCompleted: {
@@ -90,16 +103,43 @@ Pill {
               wsArea.ready = true;
             }
           }
+          Component.onDestruction: {
+            if (wsArea.activeBtn === btn) wsArea.activeBtn = null;
+          }
 
-          Text {
-            id: label
+          Row {
+            id: chipRow
             anchors.centerIn: parent
-            text: btn.modelData.name
-            font.family: Theme.font
-            font.bold: true
-            font.pixelSize: 12
-            color: mouse.containsMouse || btn.modelData.active ? Theme.text : Theme.muted
-            Behavior on color { ColorAnimation { duration: 200 } }
+            spacing: 4
+
+            Text {
+              id: label
+              anchors.verticalCenter: parent.verticalCenter
+              text: btn.modelData.name
+              font.family: Theme.font
+              font.bold: true
+              font.pixelSize: 12
+              color: mouse.containsMouse || btn.modelData.active ? Theme.text : Theme.muted
+              Behavior on color { ColorAnimation { duration: 160 } }
+            }
+
+            // subtle window-presence dots (up to 3) on occupied workspaces
+            Row {
+              visible: btn.winCount > 0
+              anchors.verticalCenter: parent.verticalCenter
+              spacing: 2
+
+              Repeater {
+                model: Math.min(3, btn.winCount)
+                Rectangle {
+                  width: 3
+                  height: 3
+                  radius: 1.5
+                  color: btn.isActive ? Theme.accent : Theme.idleText
+                  Behavior on color { ColorAnimation { duration: 160 } }
+                }
+              }
+            }
           }
 
           MouseArea {
@@ -107,10 +147,8 @@ Pill {
             anchors.fill: parent
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
-            onClicked: {
-              wsProc.target = btn.modelData.id;
-              wsProc.running = true;
-            }
+            onClicked: Hyprland.dispatch(
+                "hl.dsp.focus({ workspace = " + btn.modelData.id + " })")
           }
         }
       }

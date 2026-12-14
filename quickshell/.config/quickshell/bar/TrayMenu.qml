@@ -162,7 +162,7 @@ PopupWindow {
             color: entryRow.modelData.enabled ? Theme.text : Theme.muted
             elide: Text.ElideRight
             onImplicitWidthChanged:
-                menuList.maxW = Math.max(menuList.maxW, implicitWidth + 46)
+                menuList.maxW = Math.min(420, Math.max(menuList.maxW, implicitWidth + 46))
           }
 
           Text {
@@ -186,11 +186,15 @@ PopupWindow {
             onClicked: {
               const e = entryRow.modelData;
               if (e.hasChildren) {
-                // platform-rendered submenu at this row's edge
-                const p = entryRow.mapToItem(menuBg, 0, 0);
-                const win = menu.QsWindow.window;
+                // anchor platform-rendered submenu to the persistent bar window
+                // so closing this popup does not tear down the child submenu
+                const hostWin = (menu.targetItem && menu.targetItem.QsWindow)
+                    ? menu.targetItem.QsWindow.window : menu.QsWindow.window;
+                const pos = menu.targetItem
+                    ? menu.targetItem.mapToItem(null, 0, menu.targetItem.height + 6)
+                    : entryRow.mapToItem(menuBg, 0, 0);
                 menu.closeMenu();
-                e.display(win, p.x + entryRow.width - 10, p.y + 13);
+                if (hostWin) e.display(hostWin, pos.x, pos.y);
               } else {
                 e.triggered();
                 menu.closeMenu();

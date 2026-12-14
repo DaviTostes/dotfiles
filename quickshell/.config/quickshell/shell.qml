@@ -4,6 +4,7 @@ import Quickshell.Io
 import Quickshell.Hyprland
 import QtQuick
 import "bar"
+import "hyprconf"
 
 Scope {
   id: root
@@ -21,15 +22,19 @@ Scope {
         id: bar
 
         required property var modelData
+        property string monName: ""
         screen: modelData
 
         Component.onCompleted: {
           const m = Hyprland.monitorFor(screen);
-          if (m) root.bars[m.name] = bar;
+          if (m) {
+            bar.monName = m.name;
+            root.bars[m.name] = bar;
+          }
         }
         Component.onDestruction: {
-          const m = Hyprland.monitorFor(screen);
-          if (m) delete root.bars[m.name];
+          if (bar.monName !== "" && root.bars[bar.monName] === bar)
+            delete root.bars[bar.monName];
         }
       }
     }
@@ -40,6 +45,39 @@ Scope {
   // so unlike the bars it is not part of the Variants above.
   Launcher {
     id: launcher
+    onRunAction: action => {
+      const m = Hyprland.focusedMonitor;
+      const bar = m ? root.bars[m.name] : null;
+      if (action === "assistant") {
+        Assistant.toggle();
+      } else if (action.startsWith("settings:")) {
+        if (bar) bar.openSettings(action.slice(9));
+      } else if (action === "github") {
+        if (bar) bar.toggleGithub();
+      } else if (action === "notifs") {
+        if (bar) bar.toggleNotifPanel();
+      } else if (action === "clipboard") {
+        clipboard.toggle();
+      } else if (action === "toggle:dnd") {
+        Notifs.dnd = !Notifs.dnd;
+      } else if (action === "toggle:caffeine") {
+        SystemState.toggleCaffeine();
+      } else if (action === "toggle:record") {
+        SystemState.toggleRecording();
+      } else if (action === "toggle:mute") {
+        Audio.toggleMute();
+      } else if (action === "sys:lock") {
+        SystemState.lock();
+      } else if (action === "sys:suspend") {
+        SystemState.suspend();
+      } else if (action === "sys:reboot") {
+        SystemState.reboot();
+      } else if (action === "sys:poweroff") {
+        SystemState.poweroff();
+      } else if (action === "sys:reload") {
+        SystemState.reloadShell();
+      }
+    }
   }
 
   // Super+Alt+Space clipboard history (same fullscreen-overlay trick).
@@ -54,91 +92,18 @@ Scope {
     id: typeTest
   }
 
-  // Standalone full-size opencode chat: a second Opencode instance pinned to
-  // full mode and hosted in a hidden window, so its FloatingWindow can be open
-  // at the same time as a bar's docked intelligence central. Both instances
-  // share the same chat selection through the OpencodeShared singleton.
-  PanelWindow {
-    id: opencodeFullHost
-    visible: false
-    implicitWidth: 1
-    implicitHeight: 1
-    color: "transparent"
-
-    Opencode {
-      id: opencodeFull
-      standalone: true
-    }
+  // Native volume/mute OSD (follows focused monitor, replaces swayosd-server).
+  Osd {
+    id: osd
   }
 
-  // global keybind bridge — hyprland.lua: SUPER+A → `qs ipc call opencode
-  // toggle`, SUPER+N → `qs ipc call notifs toggle` (calendar panel with
-  // notifications)
-  IpcHandler {
-    target: "opencode"
-
-    function toggle() {
-      const m = Hyprland.focusedMonitor;
-      const bar = m ? root.bars[m.name] : null;
-      if (bar) bar.toggleChat();
-    }
-
-    function open() {
-      const m = Hyprland.focusedMonitor;
-      const bar = m ? root.bars[m.name] : null;
-      if (bar) bar.openChat();
-    }
-
-    // open the docked panel straight on a mode: chat | calc | translate | ocr
-    function openMode(mode: string) {
-      const m = Hyprland.focusedMonitor;
-      const bar = m ? root.bars[m.name] : null;
-      if (bar) bar.openIntel(mode);
-    }
-
-    // SUPER+A — the standalone full chat window (independent of the docked
-    // intelligence central, so both can be open at once)
-    function toggleExpanded() { root.toggleFullChat(); }
-
-    // SUPER+SHIFT+A — the standalone full chat, straight into live Voice Mode
-    function voiceFull() { root.toggleFullVoice(); }
-
-    function close() {
-      for (const k in root.bars) root.bars[k].closeChat();
-    }
-
-    function voice() {
-      const m = Hyprland.focusedMonitor;
-      const bar = m ? root.bars[m.name] : null;
-      if (bar) bar.toggleVoiceChat();
-    }
+  // Gemini 4 Live voice assistant Dynamic Island HUD (SUPER+A).
+  AssistantHud {
+    id: assistantHud
   }
 
-  // the standalone full chat is its own Opencode instance; shared toggle for
-  // the keybind and the `opencodeFull` IPC handler
-  function toggleFullChat() {
-    if (opencodeFull.panelOpen) opencodeFull.panelOpen = false;
-    else opencodeFull.openStandalone(false);
-  }
-
-  // SUPER+SHIFT+A: closed → open the standalone in Voice Mode; already open in
-  // Voice Mode → close it; open as a text chat → start Voice Mode on it.
-  function toggleFullVoice() {
-    if (!opencodeFull.panelOpen) opencodeFull.openStandalone(true);
-    else if (opencodeFull.voiceMode) opencodeFull.panelOpen = false;
-    else opencodeFull.startVoiceMode();
-  }
-
-  IpcHandler {
-    target: "opencodeFull"
-
-    function toggle() { root.toggleFullChat(); }
-    function voice() { root.toggleFullVoice(); }
-    function open() { opencodeFull.openStandalone(false); }
-    function openVoice() { opencodeFull.openStandalone(true); }
-    function close() { opencodeFull.panelOpen = false; }
-  }
-
+  // global keybind bridge — hyprland.lua: SUPER+N → `qs ipc call notifs
+  // toggle` (calendar panel with notifications)
   IpcHandler {
     target: "notifs"
 
@@ -213,9 +178,27 @@ Scope {
     function disable() { if (typeTest.view === 0) typeTest.view = -1; }
   }
 
-  // settings dropdown, straight on a tab by name: `qs ipc call settings open
-  // bluetooth` (SUPER+SHIFT+B) / `open wifi` (SUPER+SHIFT+W) /
-  // `open vpn` (SUPER+SHIFT+V). Tab names live in HyprConfig.tabs.
+  // Gemini 4 Live voice assistant (`qs ipc call assistant toggle`, SUPER+A)
+  IpcHandler {
+    target: "assistant"
+
+    function toggle() { Assistant.toggle(); }
+    function open() { Assistant.openSession(); }
+    function close() { Assistant.closeSession(); }
+    function minimize() { Assistant.minimize(); }
+    function restore() { Assistant.restore(); }
+    function interrupt() { Assistant.interrupt(); }
+    function status(): string {
+      return "open=" + Assistant.open + " minimized=" + Assistant.minimized
+          + " state=" + Assistant.state + " voice=" + Assistant.voice
+          + " volume=" + Assistant.volume + " muted=" + Assistant.micMuted
+          + " needKey=" + Assistant.needKey;
+    }
+  }
+
+  // Control Center dropdown, straight on a tab by name: `qs ipc call settings
+  // open audio|wifi|bluetooth|vpn|appearance` (SUPER+SHIFT+B / W / V).
+  // Tab names live in HyprConfig.tabs.
   IpcHandler {
     target: "settings"
 

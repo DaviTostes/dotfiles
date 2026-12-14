@@ -57,6 +57,10 @@ if status is-interactive
 end
 
 
-if test -z "$WAYLAND_DISPLAY"; and test "$XDG_VTNR" = "1"
+# autostart do Hyprland no tty1 (fallback quando o SDDM está fora do ar).
+# O `status is-interactive` é obrigatório: o wayland-session do SDDM roda
+# `fish --login -c ...` para capturar o ambiente e, sem esse guard, o exec
+# abaixo engolia a sessão e o Plasma nunca subia.
+if status is-interactive; and test -z "$WAYLAND_DISPLAY"; and test "$XDG_VTNR" = "1"
     exec start-hyprland
 end

@@ -1,8 +1,13 @@
+singleton Audio 1.0 Audio.qml
 singleton HyprSettings 1.0 HyprSettings.qml
+singleton SystemState 1.0 SystemState.qml
 singleton Theme 1.0 Theme.qml
 HyprConfig 1.0 HyprConfig.qml
+AudioTab 1.0 AudioTab.qml
+VolSlider 1.0 VolSlider.qml
 HyprlandTab 1.0 HyprlandTab.qml
 WallpaperSection 1.0 WallpaperSection.qml
+GreeterSection 1.0 GreeterSection.qml
 IdleSection 1.0 IdleSection.qml
 BluetoothTab 1.0 BluetoothTab.qml
 WifiTab 1.0 WifiTab.qml

@@ -45,39 +45,49 @@ PanelWindow {
           id: toast
           required property var modelData
           readonly property var n: modelData
+          readonly property int nid: n.id
           readonly property bool critical: n.urgency === NotificationUrgency.Critical
-          // honor the app's timeout hint when it sent one (ms); fall back
-          // to 3s / 5s (critical). Kept short so bursts don't pile up.
-          readonly property int duration: n.expireTimeout > 0
-              ? Math.max(2000, Math.min(5000, n.expireTimeout))
-              : (critical ? 5000 : 3000)
+          property bool wasHovered: false
+          property bool entered: false
 
           width: 344
           height: col.implicitHeight + 16
-          radius: 6
+          radius: 8
           color: Theme.bg
-          border.color: critical ? Theme.err : Theme.border
+          border.color: critical ? Theme.err
+                      : (toast.wasHovered ? Theme.accent2 : Theme.border)
           border.width: 1
-          Behavior on border.color { ColorAnimation { duration: 200 } }
+          opacity: entered ? 1 : 0
+          scale: entered ? 1 : 0.96
+          Behavior on border.color { ColorAnimation { duration: 160 } }
+          Behavior on opacity { NumberAnimation { duration: 190; easing.type: Easing.OutCubic } }
+          Behavior on scale { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+          transform: Translate {
+            x: toast.entered ? 0 : 22
+            Behavior on x { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+          }
+          Component.onCompleted: toast.entered = true
 
-          // auto-expire; paused while hovered
-          Timer {
-            id: expireTimer
-            interval: toast.duration
-            running: true
-            // hide the visual only — the notification stays alive so its
-            // actions remain invocable from the history
-            onTriggered: Notifs.hideToast(toast.n)
+          // HoverHandler stays hovered across child buttons (close / actions)
+          // and reports to the shared Notifs expiry ticker across monitors
+          HoverHandler {
+            id: toastHover
+            onHoveredChanged: {
+              if (hovered === toast.wasHovered) return;
+              toast.wasHovered = hovered;
+              Notifs.setToastHovered(toast.nid, hovered);
+            }
+          }
+          Component.onDestruction: {
+            if (toast.wasHovered) Notifs.setToastHovered(toast.nid, false);
           }
 
           MouseArea {
             id: toastMa
             anchors.fill: parent
-            hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
             // whole toast clickable: open the default action and dismiss
-            onClicked: Notifs.open(toast.n.id)
-            onContainsMouseChanged: containsMouse ? expireTimer.stop() : expireTimer.restart()
+            onClicked: Notifs.open(toast.nid)
           }
 
           Column {
@@ -92,6 +102,7 @@ PanelWindow {
               Text {
                 width: parent.width - 18
                 elide: Text.ElideRight
+                textFormat: Text.PlainText
                 text: toast.n.appName
                 font.family: Theme.font
                 font.pixelSize: 10
@@ -156,8 +167,6 @@ PanelWindow {
                 Rectangle {
                   required property var modelData
                   readonly property var action: modelData
-                  readonly property string label:
-                      action.text === "Activate" ? "Open" : action.text
 
                   width: actionLabel.implicitWidth + 12
                   height: 18
@@ -170,7 +179,8 @@ PanelWindow {
                   Text {
                     id: actionLabel
                     anchors.centerIn: parent
-                    text: parent.label
+                    textFormat: Text.PlainText
+                    text: parent.action.text
                     font.family: Theme.font
                     font.pixelSize: 12
                     color: Theme.text
