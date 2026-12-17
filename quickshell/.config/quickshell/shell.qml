@@ -97,9 +97,12 @@ Scope {
     id: osd
   }
 
-  // Gemini 4 Live voice assistant Dynamic Island HUD (SUPER+A).
+  // Gemini 4 Live voice assistant Dynamic Island HUD (SUPER+A) + pointer FX overlay.
   AssistantHud {
     id: assistantHud
+  }
+  AssistantOverlay {
+    id: assistantOverlay
   }
 
   // global keybind bridge — hyprland.lua: SUPER+N → `qs ipc call notifs

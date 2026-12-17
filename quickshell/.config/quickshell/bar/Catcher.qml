@@ -13,6 +13,7 @@ PanelWindow {
   id: root
 
   property bool active: false
+  property bool instantDrop: false
   signal clicked
 
   readonly property bool shielding: root.active || shieldTimer.running
@@ -34,7 +35,10 @@ PanelWindow {
   }
 
   onActiveChanged: {
-    if (root.active) shieldTimer.stop();
+    if (root.active || root.instantDrop) shieldTimer.stop();
     else shieldTimer.restart();
+  }
+  onInstantDropChanged: {
+    if (root.instantDrop && !root.active) shieldTimer.stop();
   }
 }

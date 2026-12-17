@@ -240,21 +240,30 @@ lands at `~/.config/quickshell/shell.qml`.
   persist through the `TypeStore` singleton (`typing-pbs.json` in `stateDir`);
   `qs ipc call typetest toggle|enable|disable` flips the typing view.
 - `bar/Assistant.qml` (singleton) + `bar/AssistantHud.qml` +
-  `bar/assistant-daemon.py` implement the fast voice assistant backed by Gemini
-  4 Live (`models/gemini-4-live` over `v1beta` WebSocket `BidiGenerateContent`).
-  Triggered via `SUPER+A` (`qs ipc call assistant toggle`) or the launcher's
-  `>` command palette (no bar pill); zero background processes run while closed. `assistant-daemon.py` streams 16kHz PipeWire mic
-  audio (`pw-record`, multi-source auto-lock) and plays 24kHz PCM (`pw-cat -p`)
-  with <30ms barge-in flush, live input/output transcriptions, Google Search
-  grounding source chips, and direct PC tools (`run_shell`, `open_url`,
-  `launch_app`, `control_audio`, `clipboard`, `control_hyprland`,
-  `capture_screen`). Reads `GEMINI_API_KEY` from env or
+  `bar/AssistantOverlay.qml` + `bar/assistant-daemon.py` implement the fast
+  voice assistant backed by Gemini 4 Live (`models/gemini-4-live` over `v1beta`
+  WebSocket `BidiGenerateContent`). Triggered via `SUPER+A`
+  (`qs ipc call assistant toggle`) or the launcher's `>` command palette (no
+  bar pill); zero background processes run while closed. `assistant-daemon.py`
+  streams 16kHz PipeWire mic audio (`pw-record`, multi-source auto-lock) and
+  plays 24kHz PCM (`pw-cat -p`) with <30ms barge-in flush, live input/output
+  transcriptions, Google Search grounding source chips, and a full direct PC
+  action + GUI computer-use suite (`run_shell`, `files`, `open_url`,
+  `launch_app`, `capture_screen` with HUD thumbnail, `control_audio`,
+  `control_media` via MPRIS, `clipboard` + `cliphist`, `control_hyprland`,
+  `control_system`, `control_network` Wi-Fi/BT/VPN, `set_timer`, plus Wayland
+  mouse/keyboard automation `ui_click`, `ui_move`, `ui_drag`, `ui_scroll`,
+  `ui_type`, `ui_key` via `hyprctl movecursor` + `ydotool` + `wtype` with
+  normalized `0..1000` coordinates, automatic post-action screen refresh, HUD
+  click-through ducking, and `AssistantOverlay` click-ripple feedback). Reads `GEMINI_API_KEY` from env or
   `~/.local/state/quickshell/gemini.key` (`0600`, outside the stowed repo),
-  with an inline setup field in the Dynamic Island HUD when missing, and stays
-  open listening continuously until explicitly stopped. Clicking outside the
-  expanded HUD minimizes it into a compact floating pill without stopping the
-  session (with quick mute and stop buttons), and voice output volume (0–150%)
-  is adjustable live and persisted as the default in `assistant-prefs.json`.
+  with an inline setup field in the HUD when missing. Opens minimized as a
+  compact circular audio-wave orb on `SUPER+A` and stays minimized while tools
+  or searches run (left-click expands into the full card view with live
+  transcript and dynamic action cards, right-click mutes mic, middle-click or
+  `SUPER+A` stops); clicking outside minimizes back without stopping the
+  session, and voice output volume (0–150%) is adjustable live and persisted in
+  `assistant-prefs.json`.
 - Validate changes with `qmllint <file>.qml` (run from
   `quickshell/.config/quickshell/`) before finishing. Live reload with
   `qs` only if the user asks for it.

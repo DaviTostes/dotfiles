@@ -58,6 +58,8 @@ How it works today, with the real files and components involved, plus the limita
 ### What needs to change
 Concrete bullets grouped by file or area. Say what changes and why, not how to type it.
 
+Every proposed change must aim for clean, lean code: KISS above all (the simplest thing that works), YAGNI (don't build what the task doesn't need), DRY only when it removes real duplication, and readability first. Prefer editing existing code and reusing existing patterns over adding new abstractions. Explicitly avoid single-use helper functions/wrappers (inline them), premature abstraction, unnecessary indirection, speculative options, dead code, redundant checks and boilerplate comments. State this as a constraint for each stage.
+
 ### Stages
 Small sequential steps that can be verified independently. Use checkboxes, all pending:
 
@@ -105,6 +107,7 @@ Investigate the repository and implement the task at the end of this prompt, end
 - Use real paths, components, functions and identifiers found in the repo. Never invent files, endpoints or behavior.
 - Match the structure, naming, style and patterns of the surrounding code.
 - Change only what the task needs; leave unrelated files and behavior alone.
+- Write clean, minimal code. KISS: the simplest solution that works, nothing more. YAGNI: build only what the task requires — no speculative flexibility, options, layers or hooks. DRY: reuse existing code/patterns; only extract when duplication is real, never a helper called once. Readability and a small diff beat cleverness or "future-proofing". No single-use helpers or wrapper functions (inline them), no premature abstractions or unnecessary indirection, no dead code, redundant checks or boilerplate comments.
 - Before deleting or overwriting something that looks like unfinished user work, check what it is first.
 - Ask me a question only when an ambiguity could change architecture, data model, API contracts, scope or UX. If a decision has a sensible default, take it, implement it and record the assumption for the report. Otherwise keep going without pausing.
 
@@ -157,7 +160,7 @@ Judge the code as it is, on its actual behavior. Cover, in this order of importa
 - Integration: broken call sites, mismatched contracts, changed behavior hidden from callers, migration or compatibility gaps.
 - Consistency: does it match the naming, structure, style and patterns of the surrounding code and the repo's conventions (check `AGENTS.md` and the README)?
 - Safety: data loss, destructive operations, secrets, injection, unchecked input, permission or ownership assumptions.
-- Clarity and maintenance: dead code, duplicated logic, unnecessary abstraction, misleading names, missing or wrong comments.
+- Clarity and maintenance: violations of clean code and KISS — over-engineering, unnecessary abstraction, single-use helpers or wrappers that should be inlined, speculative options, dead code, duplicated logic, misleading names, missing or wrong comments.
 - Tests and verification: is the change actually covered, or does it only look covered? Say which behaviors have no test.
 
 Rules for what you report:
@@ -199,7 +202,7 @@ Review the thing at the end of this prompt (file, diff, branch or described chan
 
 - Verdict in one or two sentences: is it correct and safe to use, and what is the main risk.
 - Then a short list of findings, most important first, each with a real `path:line`, what is wrong, and the fix in one line.
-- Only include blockers and should-fix items; drop style nits unless one actively hides a defect.
+- Only include blockers and should-fix items; drop style nits unless one actively hides a defect. Flag code that isn't clean/KISS — single-use helpers, over-abstraction, speculative code, dead code — when it hurts clarity or simplicity.
 - End with a one-line note on anything you could not verify.
 
 No document, no stages, no checkboxes, no code changes — just the review and the report.

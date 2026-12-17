@@ -4,6 +4,7 @@ singleton Github 1.0 Github.qml
 singleton Notifs 1.0 Notifs.qml
 singleton TypeStore 1.0 TypeStore.qml
 AssistantHud 1.0 AssistantHud.qml
+AssistantOverlay 1.0 AssistantOverlay.qml
 Bar 1.0 Bar.qml
 Battery 1.0 Battery.qml
 Catcher 1.0 Catcher.qml

@@ -32,14 +32,20 @@ Item {
 
   property string userText: ""
   property string aiText: ""
-  // null or { name, detail, running, ok }
-  property var activeTool: null
+  // Dynamic action cards for the current turn:
+  // [{ id, name, label, detail, running, ok, summary, preview, image, url }]
+  property var actions: []
   // [{ title, url }]
   property var sources: []
 
   property bool playbackActive: false
   property bool turnDone: false
   property bool copied: false
+  // True briefly while daemon captures screen or injects mouse/keyboard input
+  // so Catcher drops immediately and HUD becomes click-through.
+  property bool uiControlling: false
+
+  signal pointerFx(var fx)
 
   property int sessionGen: 0
   property int procGen: 0
@@ -96,11 +102,12 @@ Item {
     root.micMuted = false;
     root.userText = "";
     root.aiText = "";
-    root.activeTool = null;
+    root.actions = [];
     root.sources = [];
     root.playbackActive = false;
     root.turnDone = false;
     root.copied = false;
+    root.uiControlling = false;
     root.resetBars();
     root.startDaemon();
   }
@@ -139,6 +146,7 @@ Item {
     root.state = "idle";
     root.turnDone = false;
     root.playbackActive = false;
+    root.uiControlling = false;
     root.resetBars();
 
     if (daemonProc.running) {
@@ -206,7 +214,7 @@ Item {
     if (!clean || !root.open || !daemonProc.running) return;
     root.aiText = "";
     root.sources = [];
-    root.activeTool = null;
+    root.actions = [];
     root.turnDone = false;
     root.sendCmd({ cmd: "text", text: clean });
   }
@@ -226,9 +234,13 @@ Item {
   }
 
   function copyAiText() {
-    const txt = (root.aiText || "").trim();
-    if (!txt) return;
-    Quickshell.execDetached(["wl-copy", "--", txt]);
+    root.copyText(root.aiText);
+  }
+
+  function copyText(txt) {
+    const clean = (txt || "").trim();
+    if (!clean) return;
+    Quickshell.execDetached(["wl-copy", "--", clean]);
     root.copied = true;
     copiedReset.restart();
   }
@@ -267,7 +279,7 @@ Item {
         root.userText = txt;
         root.aiText = "";
         root.sources = [];
-        root.activeTool = null;
+        root.actions = [];
         root.turnDone = false;
       } else {
         root.userText += txt;
@@ -279,23 +291,111 @@ Item {
       else root.aiText += txt;
     } else if (t === "tool_start") {
       root.turnDone = false;
-      root.activeTool = {
+      const item = {
+        id: String(msg.id || ("act-" + Date.now())),
         name: String(msg.name || "tool"),
+        label: String(msg.label || msg.name || "Ação"),
         detail: String(msg.detail || ""),
         running: true,
-        ok: true
+        ok: true,
+        summary: "",
+        preview: "",
+        image: "",
+        url: String(msg.url || "")
       };
+      const next = root.actions.slice(-4);
+      next.push(item);
+      root.actions = next;
     } else if (t === "tool_done") {
-      const prev = root.activeTool;
-      root.activeTool = {
-        name: String(msg.name || (prev ? prev.name : "tool")),
-        detail: prev ? prev.detail : "",
-        running: false,
-        ok: Boolean(msg.ok)
-      };
+      const cid = String(msg.id || "");
+      const cname = String(msg.name || "");
+      const next = [];
+      let matched = false;
+      for (let i = 0; i < root.actions.length; i++) {
+        const a = root.actions[i];
+        if (!matched && ((cid && a.id === cid) || (!cid && a.name === cname && a.running))) {
+          matched = true;
+          next.push({
+            id: a.id,
+            name: a.name,
+            label: a.label,
+            detail: a.detail,
+            running: false,
+            ok: Boolean(msg.ok),
+            summary: String(msg.summary || ""),
+            preview: String(msg.preview || ""),
+            image: String(msg.image || ""),
+            url: String(msg.url || a.url || "")
+          });
+        } else {
+          next.push(a);
+        }
+      }
+      if (!matched) {
+        next.push({
+          id: cid || ("act-" + Date.now()),
+          name: cname || "tool",
+          label: cname || "Ação",
+          detail: "",
+          running: false,
+          ok: Boolean(msg.ok),
+          summary: String(msg.summary || ""),
+          preview: String(msg.preview || ""),
+          image: String(msg.image || ""),
+          url: String(msg.url || "")
+        });
+      }
+      root.actions = next;
+    } else if (t === "search_queries") {
+      const qs = Array.isArray(msg.queries) ? msg.queries : [];
+      if (qs.length > 0) {
+        const qText = qs.join(" · ");
+        const next = [];
+        let updated = false;
+        for (let i = 0; i < root.actions.length; i++) {
+          const a = root.actions[i];
+          if (a.name === "google_search") {
+            updated = true;
+            next.push({
+              id: a.id,
+              name: "google_search",
+              label: "Busca Google",
+              detail: qText,
+              running: false,
+              ok: true,
+              summary: qs.length > 1 ? (qs.length + " buscas") : "",
+              preview: "",
+              image: "",
+              url: ""
+            });
+          } else {
+            next.push(a);
+          }
+        }
+        if (!updated) {
+          next.push({
+            id: "search-" + Date.now(),
+            name: "google_search",
+            label: "Busca Google",
+            detail: qText,
+            running: false,
+            ok: true,
+            summary: "",
+            preview: "",
+            image: "",
+            url: ""
+          });
+        }
+        root.actions = next.slice(-5);
+      }
     } else if (t === "sources") {
-      if (Array.isArray(msg.items))
+      if (Array.isArray(msg.items) && msg.items.length > 0) {
         root.sources = msg.items;
+      }
+    } else if (t === "ui_control") {
+      root.uiControlling = Boolean(msg.active);
+    } else if (t === "pointer_fx") {
+      root.pointerFx(msg);
     } else if (t === "playback") {
       root.playbackActive = Boolean(msg.active);
       if (root.playbackActive) {
@@ -342,6 +442,7 @@ Item {
     }
     onExited: (exitCode, exitStatus) => {
       if (root.procGen !== root.sessionGen) return;
+      root.uiControlling = false;
       if (!root.open) return;
       if (!root.needKey && root.errorMsg === "" && exitCode !== 0) {
         const tail = (root.stderrBuf || "").trim().split("\n").pop() || "";

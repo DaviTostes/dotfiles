@@ -270,6 +270,7 @@ hl.bind(mod("C"), hl.dsp.window.close())
 hl.bind(shift("M"), exec("command -v hyprshutdown >/dev/null 2>&1 && hyprshutdown || hyprctl dispatch exit"))
 hl.bind(mod("E"), exec(fileManager))
 hl.bind(mod("V"), hl.dsp.window.float({ action = "toggle" }))
+hl.bind(mod("F"), hl.dsp.window.fullscreen({ mode = "fullscreen", action = "toggle" }))
 hl.bind(mod("space"), exec(menu))
 hl.bind(alt("space"), exec(clipHistory))
 

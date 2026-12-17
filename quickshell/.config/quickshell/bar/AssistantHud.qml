@@ -36,19 +36,23 @@ PanelWindow {
   anchors { top: true }
   margins { top: 34 }
   implicitWidth: 560
-  implicitHeight: 460
+  implicitHeight: 590
   exclusionMode: ExclusionMode.Ignore
   WlrLayershell.layer: WlrLayer.Overlay
   WlrLayershell.namespace: "quickshell-assistant"
   WlrLayershell.keyboardFocus: WlrKeyboardFocus.OnDemand
 
-  // Click-through everywhere outside the floating card
-  mask: Region { item: island }
+  // Click-through everywhere outside the card, and 100% click-through during
+  // UI pointer/keyboard injection so the assistant never clicks its own HUD.
+  Region { id: islandMask; item: island }
+  Region { id: emptyMask }
+  mask: Assistant.uiControlling ? emptyMask : islandMask
 
-  // Click-outside shield: only active while expanded; minimizes without stopping
+  // Click-outside shield: only active while expanded and not injecting UI input
   Catcher {
     screen: root.focusedScreen
-    active: Assistant.open && !Assistant.minimized
+    active: Assistant.open && !Assistant.minimized && !Assistant.uiControlling
+    instantDrop: Assistant.uiControlling
     onClicked: Assistant.minimize()
   }
 
@@ -83,7 +87,7 @@ PanelWindow {
 
   readonly property bool hasContent: Assistant.userText !== ""
       || Assistant.aiText !== ""
-      || Assistant.activeTool !== null
+      || Assistant.actions.length > 0
       || Assistant.sources.length > 0
       || Assistant.errorMsg !== ""
       || Assistant.needKey
@@ -120,15 +124,6 @@ PanelWindow {
     return "Ouvindo…";
   }
 
-  readonly property string miniStatusLabel: {
-    if (Assistant.state === "error") return "Erro";
-    if (Assistant.state === "connecting") return "Conect…";
-    if (Assistant.state === "thinking") return "Pensando";
-    if (Assistant.state === "speaking") return "Falando";
-    if (Assistant.micMuted) return "Mudo";
-    return "Ouvindo";
-  }
-
   function volumeIcon(vol) {
     if (vol <= 0) return "\uf026";
     if (vol < 50) return "\uf027";
@@ -137,12 +132,22 @@ PanelWindow {
 
   function toolIcon(name) {
     if (name === "run_shell") return "\uf120";
-    if (name === "open_url") return "\uf0ac";
+    if (name === "files") return "\uf15c";
+    if (name === "open_url") return "\uf08e";
     if (name === "launch_app") return "\uf135";
+    if (name === "capture_screen") return "\uf030";
     if (name === "control_audio") return "\uf028";
+    if (name === "control_media") return "\uf001";
     if (name === "clipboard") return "\uf0c5";
     if (name === "control_hyprland") return "\uf2d2";
-    if (name === "capture_screen") return "\uf030";
+    if (name === "control_system") return "\uf085";
+    if (name === "control_network") return "\uf1eb";
+    if (name === "set_timer") return "\uf017";
+    if (name === "google_search") return "\uf002";
+    if (name === "ui_click" || name === "ui_move") return "\uf245";
+    if (name === "ui_drag") return "\uf0b2";
+    if (name === "ui_scroll") return "\uf07d";
+    if (name === "ui_type" || name === "ui_key") return "\uf11c";
     return "\uf013";
   }
 
@@ -161,15 +166,17 @@ PanelWindow {
     anchors.horizontalCenter: parent.horizontalCenter
     anchors.topMargin: 4
 
-    width: Assistant.minimized ? 236 : (root.hasContent ? 516 : 448)
+    width: Assistant.minimized ? 52 : (root.hasContent ? 516 : 448)
     height: Assistant.minimized
-        ? 42
-        : Math.min(444, Math.max(58, bodyCol.implicitHeight + 22))
-    radius: 12
+        ? 52
+        : Math.min(574, Math.max(58, bodyCol.implicitHeight + 22))
+    radius: Assistant.minimized ? 26 : 12
     antialiasing: true
     color: Theme.bg
     border.width: 1
-    border.color: root.cardBorder
+    border.color: Assistant.minimized && orbMa.containsMouse
+        ? Qt.tint(Theme.border, Qt.alpha(root.stateColor, 0.55))
+        : root.cardBorder
 
     focus: Assistant.open && !Assistant.needKey
     Keys.onEscapePressed: {
@@ -183,8 +190,12 @@ PanelWindow {
       }
     }
 
-    opacity: root.shown ? 1 : 0
-    scale: root.shown ? 1.0 : 0.94
+    opacity: root.shown ? (Assistant.uiControlling ? 0.14 : 1) : 0
+    scale: root.shown
+        ? (Assistant.minimized
+           ? (orbMa.pressed ? 0.93 : (orbMa.containsMouse ? 1.07 : 1.0))
+           : 1.0)
+        : 0.92
     transform: Translate {
       y: root.shown ? 0 : -14
       Behavior on y { NumberAnimation { duration: 260; easing.type: Easing.OutExpo } }
@@ -192,8 +203,9 @@ PanelWindow {
 
     Behavior on width { NumberAnimation { duration: 280; easing.type: Easing.OutExpo } }
     Behavior on height { NumberAnimation { duration: 260; easing.type: Easing.OutExpo } }
+    Behavior on radius { NumberAnimation { duration: 260; easing.type: Easing.OutExpo } }
     Behavior on opacity { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
-    Behavior on scale { NumberAnimation { duration: 260; easing.type: Easing.OutExpo } }
+    Behavior on scale { NumberAnimation { duration: 220; easing.type: Easing.OutExpo } }
     Behavior on border.color { ColorAnimation { duration: 220 } }
 
     // Clip inner content cleanly inside the border without distorting the border
@@ -203,167 +215,115 @@ PanelWindow {
       clip: true
 
       // =====================================================================
-      //  MINIMIZED / REDUCED PILL MODE (crossfades smoothly)
+      //  MINIMIZED MODE: Pure circular orb with live audio wave
       // =====================================================================
-      RowLayout {
-        id: miniRow
+      Item {
+        id: miniOrb
         anchors.fill: parent
-        anchors.leftMargin: 9
-        anchors.rightMargin: 8
-        spacing: 7
         opacity: Assistant.minimized ? 1 : 0
-        scale: Assistant.minimized ? 1.0 : 0.96
+        scale: Assistant.minimized ? 1.0 : 0.72
         visible: opacity > 0.01
         enabled: Assistant.minimized
         Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
-        Behavior on scale { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+        Behavior on scale { NumberAnimation { duration: 220; easing.type: Easing.OutExpo } }
 
+        // Soft reactive inner glow aura
+        Rectangle {
+          anchors.centerIn: parent
+          width: 42
+          height: 42
+          radius: 21
+          antialiasing: true
+          color: Qt.alpha(root.stateColor, 0.09 + root.activeLevel * 0.16)
+          border.width: 1
+          border.color: Qt.alpha(root.stateColor, 0.20 + root.activeLevel * 0.35)
+          scale: 0.92 + root.activeLevel * 0.14
+          Behavior on scale { SmoothedAnimation { duration: 70; velocity: -1 } }
+          Behavior on color { ColorAnimation { duration: 200 } }
+          Behavior on border.color { ColorAnimation { duration: 200 } }
+
+          SequentialAnimation on opacity {
+            running: Assistant.open && Assistant.minimized && Assistant.state === "listening" && !Assistant.micMuted
+            loops: Animation.Infinite
+            alwaysRunToEnd: true
+            NumberAnimation { to: 0.55; duration: 1350; easing.type: Easing.InOutSine }
+            NumberAnimation { to: 1.0; duration: 1350; easing.type: Easing.InOutSine }
+          }
+        }
+
+        // Orbiting dot while connecting or thinking
         Item {
-          Layout.fillWidth: true
-          Layout.fillHeight: true
+          anchors.centerIn: parent
+          width: 44
+          height: 44
+          opacity: (Assistant.state === "connecting" || Assistant.state === "thinking") ? 1 : 0
+          Behavior on opacity { NumberAnimation { duration: 180 } }
 
-          MouseArea {
-            id: restoreMa
-            anchors.fill: parent
-            hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor
-            onClicked: Assistant.restore()
-            onWheel: wheel => Assistant.stepVolume(wheel.angleDelta.y > 0 ? 5 : -5)
+          RotationAnimator on rotation {
+            from: 0
+            to: 360
+            duration: 1050
+            loops: Animation.Infinite
+            running: Assistant.open && Assistant.minimized
+                && (Assistant.state === "connecting" || Assistant.state === "thinking")
           }
 
-          RowLayout {
-            anchors.fill: parent
-            spacing: 7
+          Rectangle {
+            anchors.top: parent.top
+            anchors.horizontalCenter: parent.horizontalCenter
+            width: 4
+            height: 4
+            radius: 2
+            color: root.stateColor
+          }
+        }
 
-            // Mini reactive orb
-            Item {
-              Layout.preferredWidth: 22
-              Layout.preferredHeight: 22
-              Layout.alignment: Qt.AlignVCenter
+        // 5-bar centered live audio wave (hidden only when muted)
+        Row {
+          visible: !Assistant.micMuted
+          anchors.centerIn: parent
+          spacing: 3
 
-              Rectangle {
-                anchors.centerIn: parent
-                width: 22
-                height: 22
-                radius: 11
-                antialiasing: true
-                color: Qt.alpha(root.stateColor, 0.15 + root.activeLevel * 0.16)
-                border.width: 1
-                border.color: Qt.alpha(root.stateColor, 0.50)
-                scale: 0.92 + root.activeLevel * 0.16
-                Behavior on scale { SmoothedAnimation { duration: 70; velocity: -1 } }
-                Behavior on color { ColorAnimation { duration: 180 } }
-
-                Text {
-                  anchors.centerIn: parent
-                  text: Assistant.micMuted ? "\uf131" : "\uf130"
-                  font.family: Theme.font
-                  font.pixelSize: 10
-                  color: root.stateColor
-                  Behavior on color { ColorAnimation { duration: 180 } }
-                }
-              }
-            }
-
-            // 5-bar mini live waveform (SmoothedAnimation for fluid motion)
-            Row {
-              Layout.alignment: Qt.AlignVCenter
-              spacing: 2
-
-              Repeater {
-                model: [1, 3, 4, 5, 7]
-                delegate: Rectangle {
-                  required property int modelData
-                  anchors.verticalCenter: parent.verticalCenter
-                  width: 2.5
-                  radius: 1.25
-                  readonly property real lvl: (Assistant.bars && Assistant.bars.length > modelData)
-                      ? Number(Assistant.bars[modelData]) : 0.08
-                  height: Math.max(3, Math.min(16, 3 + lvl * 13))
-                  color: Qt.alpha(root.stateColor, 0.6 + lvl * 0.4)
-                  Behavior on height { SmoothedAnimation { duration: 65; velocity: -1 } }
-                  Behavior on color { ColorAnimation { duration: 180 } }
-                }
-              }
-            }
-
-            Text {
-              Layout.fillWidth: true
-              Layout.alignment: Qt.AlignVCenter
-              text: root.miniStatusLabel
-              textFormat: Text.PlainText
-              font.family: Theme.font
-              font.pixelSize: 11
-              font.bold: true
-              color: restoreMa.containsMouse ? Theme.text : Theme.accent
-              elide: Text.ElideRight
-              Behavior on color { ColorAnimation { duration: 150 } }
+          Repeater {
+            model: [1, 3, 4, 5, 7]
+            delegate: Rectangle {
+              required property int modelData
+              anchors.verticalCenter: parent.verticalCenter
+              width: 3
+              radius: 1.5
+              readonly property real lvl: (Assistant.bars && Assistant.bars.length > modelData)
+                  ? Number(Assistant.bars[modelData]) : 0.08
+              height: Math.max(4, Math.min(24, 4 + lvl * 20))
+              color: Qt.alpha(root.stateColor, 0.62 + lvl * 0.38)
+              Behavior on height { SmoothedAnimation { duration: 65; velocity: -1 } }
+              Behavior on color { ColorAnimation { duration: 180 } }
             }
           }
         }
 
-        // Quick mic mute
-        Rectangle {
-          Layout.preferredWidth: 24
-          Layout.preferredHeight: 24
-          Layout.alignment: Qt.AlignVCenter
-          radius: 7
-          color: Assistant.micMuted
-              ? Qt.alpha(Theme.err, 0.22)
-              : (miniMuteMa.containsMouse ? Theme.hover : Theme.surface)
-          border.width: 1
-          border.color: Assistant.micMuted ? Qt.alpha(Theme.err, 0.55) : Theme.border
-          scale: miniMuteMa.pressed ? 0.92 : (miniMuteMa.containsMouse ? 1.05 : 1.0)
-          Behavior on color { ColorAnimation { duration: 150 } }
-          Behavior on scale { NumberAnimation { duration: 130; easing.type: Easing.OutCubic } }
-
-          Text {
-            anchors.centerIn: parent
-            text: Assistant.micMuted ? "\uf131" : "\uf130"
-            font.family: Theme.font
-            font.pixelSize: 10
-            color: Assistant.micMuted ? Theme.err : Theme.accent
-          }
-
-          MouseArea {
-            id: miniMuteMa
-            anchors.fill: parent
-            hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor
-            onClicked: Assistant.toggleMicMute()
-          }
+        // Muted mic glyph when muted
+        Text {
+          visible: Assistant.micMuted
+          anchors.centerIn: parent
+          text: "\uf131"
+          font.family: Theme.font
+          font.pixelSize: 15
+          color: Theme.err
         }
 
-        // Stop permanently
-        Rectangle {
-          Layout.preferredWidth: 24
-          Layout.preferredHeight: 24
-          Layout.alignment: Qt.AlignVCenter
-          radius: 7
-          color: miniStopMa.containsMouse ? Qt.alpha(Theme.err, 0.24) : Theme.surface
-          border.width: 1
-          border.color: miniStopMa.containsMouse ? Qt.alpha(Theme.err, 0.65) : Theme.border
-          scale: miniStopMa.pressed ? 0.92 : (miniStopMa.containsMouse ? 1.05 : 1.0)
-          Behavior on color { ColorAnimation { duration: 150 } }
-          Behavior on border.color { ColorAnimation { duration: 150 } }
-          Behavior on scale { NumberAnimation { duration: 130; easing.type: Easing.OutCubic } }
-
-          Text {
-            anchors.centerIn: parent
-            text: "\uf04d"
-            font.family: Theme.font
-            font.pixelSize: 9
-            color: miniStopMa.containsMouse ? Theme.err : Theme.muted
-            Behavior on color { ColorAnimation { duration: 150 } }
+        // Left-click: expand · Right-click: mute mic · Middle-click: stop · Wheel: volume
+        MouseArea {
+          id: orbMa
+          anchors.fill: parent
+          hoverEnabled: true
+          acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
+          cursorShape: Qt.PointingHandCursor
+          onClicked: mouse => {
+            if (mouse.button === Qt.RightButton) Assistant.toggleMicMute();
+            else if (mouse.button === Qt.MiddleButton) Assistant.closeSession();
+            else Assistant.restore();
           }
-
-          MouseArea {
-            id: miniStopMa
-            anchors.fill: parent
-            hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor
-            onClicked: Assistant.closeSession()
-          }
+          onWheel: wheel => Assistant.stepVolume(wheel.angleDelta.y > 0 ? 5 : -5)
         }
       }
 
@@ -903,70 +863,234 @@ PanelWindow {
         }
 
         // -------------------------------------------------------------------
-        //  Active PC tool chip
+        //  Dynamic Action Cards (terminal output, prints, web search, PC ops)
         // -------------------------------------------------------------------
-        Rectangle {
-          visible: Assistant.activeTool !== null
+        Flickable {
+          id: actionsFlick
+          visible: Assistant.actions.length > 0
           Layout.fillWidth: true
           Layout.fillHeight: false
-          Layout.preferredHeight: 28
-          radius: 8
-          color: Theme.surface
-          border.width: 1
-          border.color: Assistant.activeTool && Assistant.activeTool.running
-              ? Qt.tint(Theme.border, Qt.alpha(Theme.tagColors[4], 0.45))
-              : (Assistant.activeTool && !Assistant.activeTool.ok
-                 ? Qt.tint(Theme.border, Qt.alpha(Theme.err, 0.45)) : Theme.border)
-          Behavior on border.color { ColorAnimation { duration: 180 } }
+          Layout.preferredHeight: Math.min(248, actionsCol.implicitHeight)
+          contentWidth: width
+          contentHeight: actionsCol.implicitHeight
+          clip: true
+          boundsBehavior: Flickable.StopAtBounds
+          Behavior on Layout.preferredHeight { NumberAnimation { duration: 190; easing.type: Easing.OutExpo } }
 
-          RowLayout {
-            anchors.fill: parent
-            anchors.leftMargin: 10
-            anchors.rightMargin: 10
-            spacing: 8
+          onContentHeightChanged: {
+            if (contentHeight > height)
+              contentY = contentHeight - height;
+          }
 
-            Text {
-              Layout.alignment: Qt.AlignVCenter
-              text: Assistant.activeTool ? root.toolIcon(Assistant.activeTool.name) : ""
-              font.family: Theme.font
-              font.pixelSize: 11
-              color: Assistant.activeTool && Assistant.activeTool.running
-                  ? Theme.tagColors[4] : Theme.accent
-            }
+          Column {
+            id: actionsCol
+            width: actionsFlick.width
+            spacing: 6
 
-            Text {
-              Layout.alignment: Qt.AlignVCenter
-              text: Assistant.activeTool ? Assistant.activeTool.name : ""
-              textFormat: Text.PlainText
-              font.family: Theme.font
-              font.pixelSize: 11
-              font.bold: true
-              color: Theme.text
-            }
+            Repeater {
+              model: Assistant.actions
+              delegate: Rectangle {
+                id: actCard
+                required property var modelData
+                readonly property bool isUrl: Boolean(modelData.url && /^https?:\/\//.test(modelData.url))
+                readonly property bool hasPreview: Boolean(modelData.preview && modelData.preview !== "")
+                readonly property bool hasImage: Boolean(modelData.image && modelData.image !== "")
 
-            Text {
-              Layout.fillWidth: true
-              Layout.alignment: Qt.AlignVCenter
-              text: Assistant.activeTool ? Assistant.activeTool.detail : ""
-              textFormat: Text.PlainText
-              font.family: Theme.font
-              font.pixelSize: 11
-              color: Theme.muted
-              elide: Text.ElideRight
-            }
+                width: actionsCol.width
+                height: cardCol.implicitHeight + 12
+                radius: 9
+                color: actCard.isUrl && cardMa.containsMouse ? Theme.hover : Theme.surface
+                border.width: 1
+                border.color: modelData.running
+                    ? Qt.tint(Theme.border, Qt.alpha(Theme.tagColors[4], 0.50))
+                    : (!modelData.ok
+                       ? Qt.tint(Theme.border, Qt.alpha(Theme.err, 0.50))
+                       : Theme.border)
+                Behavior on border.color { ColorAnimation { duration: 180 } }
+                Behavior on color { ColorAnimation { duration: 140 } }
 
-            Text {
-              Layout.alignment: Qt.AlignVCenter
-              text: Assistant.activeTool
-                  ? (Assistant.activeTool.running ? "•••"
-                     : (Assistant.activeTool.ok ? "\uf00c" : "\uf00d"))
-                  : ""
-              font.family: Theme.font
-              font.pixelSize: 11
-              color: Assistant.activeTool
-                  ? (Assistant.activeTool.running ? Theme.tagColors[4]
-                     : (Assistant.activeTool.ok ? Theme.live : Theme.err))
-                  : Theme.muted
+                MouseArea {
+                  id: cardMa
+                  anchors.fill: parent
+                  enabled: actCard.isUrl
+                  hoverEnabled: actCard.isUrl
+                  cursorShape: actCard.isUrl ? Qt.PointingHandCursor : Qt.ArrowCursor
+                  onClicked: root.openSourceUrl(modelData.url)
+                }
+
+                ColumnLayout {
+                  id: cardCol
+                  anchors.top: parent.top
+                  anchors.left: parent.left
+                  anchors.right: parent.right
+                  anchors.topMargin: 6
+                  anchors.leftMargin: 9
+                  anchors.rightMargin: 9
+                  spacing: 6
+
+                  RowLayout {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: false
+                    Layout.preferredHeight: 20
+                    spacing: 7
+
+                    // Tool icon badge
+                    Rectangle {
+                      Layout.preferredWidth: 20
+                      Layout.preferredHeight: 20
+                      Layout.alignment: Qt.AlignVCenter
+                      radius: 6
+                      color: modelData.running
+                          ? Qt.alpha(Theme.tagColors[4], 0.18)
+                          : (!modelData.ok ? Qt.alpha(Theme.err, 0.18) : Theme.bg)
+                      border.width: 1
+                      border.color: modelData.running
+                          ? Qt.alpha(Theme.tagColors[4], 0.45)
+                          : (!modelData.ok ? Qt.alpha(Theme.err, 0.45) : Theme.border)
+
+                      Text {
+                        anchors.centerIn: parent
+                        text: root.toolIcon(modelData.name)
+                        font.family: Theme.font
+                        font.pixelSize: 10
+                        color: modelData.running
+                            ? Theme.tagColors[4]
+                            : (!modelData.ok ? Theme.err : Theme.accent)
+                      }
+                    }
+
+                    Text {
+                      Layout.alignment: Qt.AlignVCenter
+                      text: modelData.label || modelData.name
+                      textFormat: Text.PlainText
+                      font.family: Theme.font
+                      font.pixelSize: 11
+                      font.bold: true
+                      color: Theme.text
+                    }
+
+                    Text {
+                      Layout.fillWidth: true
+                      Layout.alignment: Qt.AlignVCenter
+                      text: modelData.detail || modelData.summary || ""
+                      textFormat: Text.PlainText
+                      font.family: Theme.font
+                      font.pixelSize: 11
+                      color: Theme.muted
+                      elide: Text.ElideRight
+                    }
+
+                    // Short result summary badge when both detail & summary exist
+                    Text {
+                      visible: Boolean(modelData.detail && modelData.summary)
+                      Layout.alignment: Qt.AlignVCenter
+                      Layout.maximumWidth: 140
+                      text: modelData.summary || ""
+                      textFormat: Text.PlainText
+                      font.family: Theme.font
+                      font.pixelSize: 10
+                      color: modelData.ok ? Theme.accent2 : Theme.err
+                      elide: Text.ElideRight
+                    }
+
+                    // Copy preview button
+                    Rectangle {
+                      visible: actCard.hasPreview
+                      Layout.preferredWidth: 18
+                      Layout.preferredHeight: 18
+                      Layout.alignment: Qt.AlignVCenter
+                      radius: 5
+                      color: prevCopyMa.containsMouse ? Theme.hover : "transparent"
+
+                      Text {
+                        anchors.centerIn: parent
+                        text: "\uf0c5"
+                        font.family: Theme.font
+                        font.pixelSize: 9
+                        color: prevCopyMa.containsMouse ? Theme.text : Theme.muted
+                      }
+
+                      MouseArea {
+                        id: prevCopyMa
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: Assistant.copyText(modelData.preview)
+                      }
+                    }
+
+                    // Running pulse or done check/error icon
+                    Text {
+                      Layout.alignment: Qt.AlignVCenter
+                      text: modelData.running ? "•••"
+                          : (modelData.ok ? "\uf00c" : "\uf00d")
+                      font.family: Theme.font
+                      font.pixelSize: 10
+                      color: modelData.running ? Theme.tagColors[4]
+                          : (modelData.ok ? Theme.live : Theme.err)
+
+                      SequentialAnimation on opacity {
+                        running: modelData.running
+                        loops: Animation.Infinite
+                        alwaysRunToEnd: true
+                        NumberAnimation { to: 0.35; duration: 420; easing.type: Easing.InOutSine }
+                        NumberAnimation { to: 1.0; duration: 420; easing.type: Easing.InOutSine }
+                      }
+                    }
+                  }
+
+                  // Terminal / file / stats preview block
+                  Rectangle {
+                    visible: actCard.hasPreview
+                    Layout.fillWidth: true
+                    Layout.fillHeight: false
+                    Layout.preferredHeight: Math.min(92, prevText.implicitHeight + 10)
+                    radius: 6
+                    color: Theme.bg
+                    border.width: 1
+                    border.color: Theme.border
+                    clip: true
+
+                    Text {
+                      id: prevText
+                      anchors.top: parent.top
+                      anchors.left: parent.left
+                      anchors.right: parent.right
+                      anchors.margins: 5
+                      text: modelData.preview || ""
+                      textFormat: Text.PlainText
+                      font.family: Theme.font
+                      font.pixelSize: 10
+                      color: Theme.accent
+                      wrapMode: Text.WrapAnywhere
+                      lineHeight: 1.2
+                    }
+                  }
+
+                  // Live screenshot thumbnail
+                  Rectangle {
+                    visible: actCard.hasImage
+                    Layout.fillWidth: true
+                    Layout.fillHeight: false
+                    Layout.preferredHeight: 124
+                    radius: 6
+                    color: Theme.bg
+                    border.width: 1
+                    border.color: Theme.border
+                    clip: true
+
+                    Image {
+                      anchors.fill: parent
+                      anchors.margins: 3
+                      source: modelData.image || ""
+                      fillMode: Image.PreserveAspectFit
+                      asynchronous: true
+                      cache: false
+                      smooth: true
+                    }
+                  }
+                }
+              }
             }
           }
         }
